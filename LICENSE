@@ -1,0 +1,22 @@
+Copyright (C) 2026 Kinopo Kusabira (草片きのぽ)
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+-------------------------------------------------------------------------------
+This license (0BSD) covers everything in this repository EXCEPT the
+third-party files listed below, which keep their own licenses:
+
+  firmware/fatfs/      FatFs by ChaN            -> firmware/fatfs/LICENSE.txt
+  fonts/misaki_*.bdf   Misaki font, Num Kadoma  -> fonts/misaki.txt
+  fonts/mplus_*.bdf    M+ BITMAP FONTS, COZ     -> fonts/mplus_LICENSE_J (EUC-JP)
+
+See NOTICE.md for details (including lib/lze.c, derived from GORRY's LZE).

@@ -26,9 +26,11 @@
  *             (rtl/kbd_wb.v) のマウスレジスタ、GETPAD (0x0A) は
  *             rtl/fc_pad.v で実装済み (番地は FCPAD0)。ハードは実機未確認。
  *             ポート1 は FCPAD1 直読み。
- *             **キーボードは GETKEY (0x08)。**CH9350 のフレーム終端は
- *             rtl/kbd_wb.v (0x0200_00C0) が受け、ここは KEYMAP+STATUS を
- *             読んで HID ブートレポート風の 8 バイトを組むだけ。
+ *             **キーボードは GETKEY (0x08) と GETKEYEV (0x07)。**CH9350 の
+ *             フレーム終端は rtl/kbd_wb.v (0x0200_00C0) が受ける。GETKEY は
+ *             KEYMAP+STATUS を読んで HID ブートレポート風の 8 バイトを組む
+ *             (今押されているキー)。GETKEYEV はイベント FIFO から 1 件取り出す
+ *             (押した/離した。ポーリングの間が空いても 32 件まで落ちない)。
  *   表の大きさ 32 本。ブート ROM は
  *             16KB (sh2.ld)。0x00-0x0F の画面/キー/SPI + 0x10-0x1F の FS で足りる。
  *
@@ -46,17 +48,40 @@
 #define IOCS_GETCUR      0x03  /* → R0=(y<<8)|x: カーソル取得 */
 #define IOCS_PUTC        0x04  /* R4=char: 1バイト文字 (面 0 の CharMode) */
 #define IOCS_PUTS        0x05  /* R4=string ptr: NUL終端文字列 */
-/* 0x06 / 0x07 は欠番 (前は IOCS_KPUTC / IOCS_KPUTS = 漢字キャラクタモードの出力)。
- * **2026-11-02 に漢字 ROM と漢字モードを外した** (hobicom-artix docs/kanji-removal.md)。呼ぶと IOCS_UNKNOWN
- * (0xFFFFFFFF) が返る。IOCS が出せる文字は、ハードが表示できる 1 バイトのほびこんコードだけ。
- * 漢字は SDK でソフトで描く (フォントはファイルから読む。形は改めて考える) */
+/* 0x06 は欠番 (前は IOCS_KPUTC = 漢字キャラクタモードの出力。その前の zero では GETKEY_RAW)。
+ * 0x07 は前は IOCS_KPUTS。**2026-11-02 に漢字 ROM と漢字モードを外した**
+ * (hobicom-artix docs/kanji-removal.md)。0x06 を呼ぶと IOCS_UNKNOWN (0xFFFFFFFF) が返る。
+ * IOCS が出せる文字は、ハードが表示できる 1 バイトのほびこんコードだけ。
+ * 漢字は SDK でソフトで描く (フォントはファイルから読む。形は改めて考える)。
+ * 0x06 は出力 (0x00-0x05) と入力 (0x07-0x0A) の境目として空けておく */
+#define IOCS_GETKEYEV    0x07  /* キーイベント FIFO (rtl/kbd_wb.v、32 段) から 1 件取り出す。
+                                * 2026-12-02 新設 (0x07 は前の KPUTS の欠番を使った)。
+                                * R4=IOCS_KEYEV_POP (0): 1 件取り出す。非ブロッキング
+                                *   → 0 = 無し / [7]=make(1)/break(0) [6:0]=keycode
+                                *     [15:8]=そのイベントのフレームの生 modifier
+                                *     (Shift+A を読む前に Shift を離しても Shift 付きで残る)
+                                *   → IOCS_KEYEV_OVERFLOW = 溢れてイベントを失った。
+                                *     残りの FIFO は捨てて overflow もクリア済み。
+                                *     GETKEY で今の状態を読み直すこと
+                                * R4=IOCS_KEYEV_FLUSH (1): FIFO を空にし overflow をクリア → 0。
+                                *   使い始めに 1 回呼ぶ (GETKEY は FIFO に触らないので
+                                *   古いイベントが残っている)
+                                * FLUSH → GETKEY の間に届いたイベントは、GETKEY の結果にも
+                                * FIFO にも入る。押されているキーの make が重なって来ることが
+                                * あるので、受け取る側はそれを無視する。
+                                * IOCS_UNKNOWN が返るなら古い ROM (GETKEY だけで回す) */
+#define IOCS_KEYEV_POP       0u
+#define IOCS_KEYEV_FLUSH     1u
+#define IOCS_KEYEV_OVERFLOW  0x80000000u
 #define IOCS_GETKEY      0x08  /* R4=8バイトバッファへのポインタ
                                 * ([0]=modifier [1]=0 [2..7]=keycode0-5、USB HID boot report 風)。
                                 * → R0=1 (前回から内容が変わった) / 0 (同じ)。
                                 * KBD (rtl/kbd_wb.v、0x0200_00C0) の 128bit 押下ビットマップを
                                 * keycode 昇順に走査して最大 6 個。**押されているキーの
                                 * スナップショット** で、make/break 判定・HID→ASCII は呼び出し側。
-                                * 取りこぼしても KEYMAP は絶対値なので状態は壊れない。 */
+                                * 取りこぼしても KEYMAP は絶対値なので状態は壊れない。
+                                * **イベント FIFO には触らない** (2026-12-02 まで
+                                * は毎回空にしていた。GETKEYEV と一緒に使えるように) */
 #define IOCS_GETMOUSE    0x09  /* → R0 = KBD MOUSE 生値。[2:0]=ボタン(bit0 L / bit1 R / bit2 M)
                                 * [15:8]=ΔX [23:16]=ΔY [31:24]=ホイール (signed 8bit)。
                                 * ΔX/ΔY/ホイールは前回の GETMOUSE からの累積 (飽和)、
@@ -224,6 +249,10 @@ static inline void iocs_cache_clear_all(void)                   { iocs_call(IOCS
 static inline void iocs_cache_clear_self(void)                  { iocs_call(IOCS_CACHE_CLEAR_SELF); }
 static inline unsigned int iocs_getkey(unsigned char buf8[8])
 { return iocs_call1(IOCS_GETKEY, (unsigned int)buf8); }
+static inline unsigned int iocs_getkeyev(void)
+{ return iocs_call1(IOCS_GETKEYEV, IOCS_KEYEV_POP); }
+static inline void iocs_keyev_flush(void)
+{ iocs_call1(IOCS_GETKEYEV, IOCS_KEYEV_FLUSH); }
 
 static inline void iocs_spi_select(unsigned int ch, unsigned int on)
 { iocs_call2(IOCS_SPI_SELECT, ch, on); }

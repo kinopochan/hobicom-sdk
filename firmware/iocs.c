@@ -43,6 +43,7 @@
  * UART1 (0x0200_00A0) の生バイトパースはやめて、これを読む。 */
 #define KBD_DATA    (*(volatile unsigned int *)0x020000C0u)   /* R: kbd イベント pop */
 #define KBD_STATUS  (*(volatile unsigned int *)0x020000C4u)   /* [0]非空 [1]ovf [15:8]生mod [28]MM非空 */
+#define KBD_CONTROL (*(volatile unsigned int *)0x020000C8u)   /* W: [0]ソフトリセット [1]overflow クリア (kbd+MM、W1C) */
 #define KBD_INDEX   (*(volatile unsigned int *)0x020000CCu)   /* W: KEYMAP ページ 0..3 */
 #define KBD_KEYMAP  (*(volatile unsigned int *)0x020000D0u)   /* R: INDEX のページ 32bit */
 #define KBD_MOUSE   (*(volatile unsigned int *)0x020000D4u)   /* R: [2:0]btn [15:8]ΔX [23:16]ΔY [31:24]wheel、読むとクリア */
@@ -296,8 +297,13 @@ static unsigned int impl_getpad(void)
  * 最大 6 個。旧実装は USB レポート順だったが、こちらは keycode 昇順で決定的。
  * → R0 = 1 (前回から内容が変わった) / 0 (同じ)。
  *
- * KBD は絶対値 (KEYMAP) なので取りこぼしても状態が壊れない。イベント FIFO は
- * この API では使わないが、放置すると overflow フラグが立つので毎回空にする。 */
+ * KBD は絶対値 (KEYMAP) なので取りこぼしても状態が壊れない。
+ *
+ * **イベント FIFO には触らない (2026-12-02)。** 前は「放置すると overflow
+ * フラグが立つので」毎回空にしていたが、それだと GETKEYEV (0x07) で FIFO を
+ * 読んでいる側 (OS のキーボードドライバ) のイベントを、GETKEY を呼んだだけの
+ * 別のプログラムが消してしまう。FIFO が溢れても KEYMAP は正しいまま
+ * (kbd_wb.v の km_we は FIFO の満杯を見ない) なので、ここには影響しない。 */
 static unsigned char last_report[8];   /* [0]=modifier [1]=0 [2..7]=keycode0-5 */
 
 static unsigned int impl_getkey(unsigned int ptr)
@@ -318,14 +324,50 @@ static unsigned int impl_getkey(unsigned int ptr)
                 rep[2u + n++] = (unsigned char)(page * 32u + bit);
     }
 
-    while (KBD_STATUS & 1u) (void)KBD_DATA;   /* イベント FIFO を空にする */
-
     for (i = 0; i < 8u; i++) {
         if (rep[i] != last_report[i]) changed = 1u;
         last_report[i] = rep[i];
         buf[i] = rep[i];
     }
     return changed;
+}
+
+/* ===== IOCS_GETKEYEV (0x07): キーイベント FIFO から 1 件取り出す (2026-12-02) =====
+ *
+ * R4 = 0 (IOCS_KEYEV_POP): 1 件取り出す。非ブロッキング。
+ *      → 0 = イベント無し
+ *        [7]=make(1)/break(0) [6:0]=keycode (0x04-0x67)
+ *        [15:8]=そのイベントを出したフレームの生 modifier (kbd_wb.v DATA そのまま)
+ *        IOCS_KEYEV_OVERFLOW (0x80000000) = FIFO が溢れてイベントを失った。
+ *          このとき残りの FIFO (失ったものより古いイベント) は捨て、overflow も
+ *          クリアしてある。受け取った側は GETKEY で今の状態を読み直す
+ * R4 = 1 (IOCS_KEYEV_FLUSH): FIFO を空にして overflow をクリアする → 0。
+ *      使い始めに 1 回呼ぶ (GETKEY は FIFO を空にしないので古いイベントが残っている)
+ *
+ * 空にしてから overflow をクリアする順にする。逆だと、その間に届いた
+ * イベントを黙って捨てることになる。overflow クリアは MM の overflow も
+ * 一緒に消す (kbd_wb.v の CONTROL[1] が両方を消す作り。MM はまだ IOCS から使っていない)。 */
+static void keyev_drain(void)
+{
+    while (KBD_STATUS & 1u) (void)KBD_DATA;
+    KBD_CONTROL = 2u;
+}
+
+static unsigned int impl_getkeyev(unsigned int op)
+{
+    unsigned int st;
+
+    if (op == IOCS_KEYEV_FLUSH) {
+        keyev_drain();
+        return 0;
+    }
+    st = KBD_STATUS;
+    if (st & 2u) {
+        keyev_drain();
+        return IOCS_KEYEV_OVERFLOW;
+    }
+    if (!(st & 1u)) return 0;
+    return KBD_DATA & 0xFFFFu;
 }
 
 /* ===== IOCS_GETMOUSE: KBD のマウスレジスタを 1 回読むだけ =====
@@ -644,7 +686,8 @@ static unsigned int impl_sd_info(void)
  * 空きスロットは NULL のまま。crt0.S が IOCS_UNKNOWN を返す。
  *
  * GETPAD (0x0A) は rtl/fc_pad.v ができたので載せた (ハードは実機未確認)。
- * キーボードは GETKEY (0x08、KBD = rtl/kbd_wb.v)。
+ * キーボードは GETKEY (0x08、押されているキー) と GETKEYEV (0x07、イベント FIFO)。
+ * KBD = rtl/kbd_wb.v。
  * PS/2 はハードが無いので、0x09 は GETMOUSE に使う。 */
 typedef unsigned int (*iocs_fn_t)(void);  /* 代表型。実際の引数は関数ごとに違う */
 
@@ -661,6 +704,7 @@ const iocs_fn_t iocs_table[64] = {
     [IOCS_GETCUR]      = (iocs_fn_t)impl_getcur,
     [IOCS_PUTC]        = (iocs_fn_t)impl_putc,
     [IOCS_PUTS]        = (iocs_fn_t)impl_puts,
+    [IOCS_GETKEYEV]    = (iocs_fn_t)impl_getkeyev,
     [IOCS_GETMOUSE]    = (iocs_fn_t)impl_getmouse,
     [IOCS_GETPAD]      = (iocs_fn_t)impl_getpad,
     [IOCS_GETTICK]     = (iocs_fn_t)impl_gettick,

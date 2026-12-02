@@ -118,6 +118,24 @@
 #define CPUINFO_PRESENT  MMIO32(CPUINFO_BASE + 0x04u)   /* R  存在する CPU のビット列 */
 #define CPUINFO_MEM_SIZE MMIO32(CPUINFO_BASE + 0x10u)   /* R  DDR3 の実容量 (バイト) */
 
+/* DDR3 キャッシュ (CPU 情報エリア +0x20 の行、2026-11-23。hobicom-artix docs/writeback-cache-plan.md)。
+ * どれも書いた CPU 自身のキャッシュ (CLEAR_ALL だけ全 CPU)。
+ *
+ * **電源投入時 (と CPU のリセット) はライトスルー。** ライトバックにすると書き込みがキャッシュの中で
+ * 終わる (書きの多い処理で 1.6〜2.6 倍、2026-11-24 kintex)。そのかわり、DDR3 を直接読むもの
+ * (映像・DMA・PCM・ほかの CPU) には **FLUSH するまで見えない**:
+ *   - 画面 (DDR3 のフレームバッファ)・DMA の転送元・PCM のバッファは、使わせる前に FLUSH
+ *   - DMA の書き先に汚れた行を残さない (DMA を始める前に FLUSH。残すと、あとの CLEAR や追い出しで
+ *     DMA の結果を上書きする)
+ *   - ほかの CPU へは「書く → FLUSH → 知らせる」。受ける側は「CLEAR_SELF → 読む」
+ * 自分から書き出すことは無い (自動の書き出しは無い)。書き出すのは FLUSH・CLEAR・行の追い出しだけ。
+ * ライトスルーに戻しても汚れた行は残る (自分から読む値は正しい。ほかへ見せるには FLUSH) */
+#define CPUINFO_CACHE_MODE      MMIO32(CPUINFO_BASE + 0x20u)  /* R/W [0] 0=ライトスルー 1=ライトバック */
+#define CPUINFO_CACHE_FLUSH     MMIO32(CPUINFO_BASE + 0x24u)  /* W 汚れた行を書き出す (終わるまで待たされる)。R 汚れた行の数 */
+#define CPUINFO_CACHE_CLR_SELF  MMIO32(CPUINFO_BASE + 0x28u)  /* W 書き出してから自分のキャッシュを消す (終わるまで待たされる。汚れが無ければ 1 clk) */
+#define CPUINFO_CACHE_CLR_ALL   MMIO32(CPUINFO_BASE + 0x2Cu)  /* W 全 CPU が書き出してから消す (書いた CPU は待たない)。R まだ終わっていない CPU のビット列 */
+/* 旧番地: +0x08 は CLR_ALL、+0x0C は CLR_SELF と同じ (当面だぶって置く。新しく書くものは上を使う) */
+
 /* CPU 専用 RAM 0x0100_0000 (64KB、2026-10-30 に 4KB から。CPU ごとに別の実体)。
  * 起動 ROM は先頭 4KB をスタックに使う (上端 0x0100_1000)。DDR3 で動くプログラムは自由に使ってよい */
 #define IRAM_BASE        0x01000000u
@@ -134,7 +152,8 @@ static inline int hw_has_shram(void) { return 1; }
  * (コマンド FIFO 16 段、mode 0 塗り / 1 バイトコピー / 2 ワードコピー、CTRL[3] で vblank 待ち)。
  * DST / SRC の上位 8bit が 0x01 なら CPU 専用 RAM、それ以外は DDR3 (どの組み合わせも可)。
  * STATUS の並びは今の DMA と同じ ([0] busy [1] vblank 待ちで停止中 …)。ELAPSED は clk_ddr の数。
- * DMA が DDR3 に書いた番地を読むなら CPUINFO の CLEAR_SELF (+0x0C) か CLEAR_ALL (+0x08) で捨てる */
+ * DMA が DDR3 に書いた番地を読むなら CPUINFO_CACHE_CLR_SELF / CPUINFO_CACHE_CLR_ALL で捨てる。
+ * ライトバックで使っているなら、DMA を始める前に CPUINFO_CACHE_FLUSH (転送元を見せ、書き先に汚れを残さない) */
 #define CDMA_BASE        0x0B000300u
 #define CDMA_DST         MMIO32(CDMA_BASE + 0x00u)   /* 転送先 (偶数) */
 #define CDMA_SIZE        MMIO32(CDMA_BASE + 0x04u)   /* [15:0] 幅 (画素)  [31:16] 高さ (行) */

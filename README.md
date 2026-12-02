@@ -172,6 +172,11 @@ Prolog）の`-m2`/`-m3`で異常 0 を確認。例外は betty の`-m3`で、`ti
     `AUD_OPLL` / `AUD_PSG` / `TMR_MS` を直叩き。表示用のレジスタのシャドウ (`vgm_shadow()`) あり
   - `vgm_file.c` -- おまけの `vgm_load()`。ファイルを読み、`.VGL` (LZE) / `.VGZ` (gzip) なら展開して生の VGM を返す
     (`iocs.h` と lze / inflate を使う)
+  - `kbd.c` / `kbd.h` -- キー入力の共通部品。`kbd_poll()` で押したキーを文字 (ほびこんコード) か `KEY_*` で返す。
+    GETKEYEV (古い ROM なら GETKEY の差分)、英語配列、F12 でかな (英 → カナ → かな)、F11 でローマ字 ⇔
+    かな直接 (JIS かな配列)、キーリピート (`kbd_set_repeat()`、既定 400ms / 40ms、0 で止める)。
+    `input_romaji.c` と一緒にリンクする
+  - `input_romaji.c` / `input_romaji.h` -- ローマ字 → かなの変換 (hobicom_basic から)
   - `hbv.c` / `hbv.h` -- HBV 動画 (仕様 `docs/hbv-format.md`) のヘッダ解析と CPU でのフレーム展開 (ソフト版、ハード非依存)
   - `hbv_play.c` -- HBV の実機の再生 (直叩き)。`hbv_load()` で DDR3 へ読み、`hbv_play()` で DMA のコマンド FIFO と
     レイヤ 0 の BASE 差し替えと PCM で再生。ループ指定に従う (`HBV_PLAY_ONCE` で 1 回)。中断・シークは呼び出し側の

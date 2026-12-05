@@ -26,6 +26,20 @@
 #                                       代わりにそちらを使う (別の版を試すとき)
 # 何をリンクしたかは「経路:」の行に出る。
 #
+# ---- C++ (2026-12-05) ---------------------------------------------------
+#   ./build.sh out prog.cpp [extra.c extra.cpp ...]
+# .cpp / .cc / .cxx が 1 つでもあると C++ の経路になる。軽い C++ (例外・RTTI・STL なし)。
+#   - g++ は SDK の toolchain/install/bin/sh-elf-g++ (tools/build-gxx.sh で作る)。HOBICOM_GXX で変えられる
+#   - C++ のファイルに -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ と
+#     -isystem include/cxx (<cstring> などは C のヘッダを読むだけの偽物) を付ける
+#   - lib/cxxrt.cpp (new / delete など) を自動でリンクする。main の頭で hb_run_ctors() を呼ぶこと
+#   - g++ は .c も C++ として組んでしまうので、ファイルごとに <出力名>.obj/ へ組み、sh-elf-gcc でリンクする
+#   HOBICOM_CXX=full ./build.sh out prog.cpp lib/newlib_min.c …   ちゃんとした C++ (例外・RTTI・STL)
+#   - tools/build-gxx.sh --full で作った toolchain/full/install/ の g++ / gcc で組む。-ffreestanding なし、
+#     偽のヘッダなし、cxxrt.cpp は -DHB_CXX_FULL。g++ でリンクする (libstdc++ / libm / newlib / libgcc)
+#   - newlib の _sbrk / _write などはプログラムが持つ。lib/newlib_min.c が最小の物
+# 詳しくは docs/cxx.md。
+#
 # HOBICOM_ISA: m2(既定・安全)/m3(独自CPU拡張のSHAD/SHLDが使えるが、割込み
 # ハンドラ(interrupt_handler属性の関数)がある場合は要注意。このコアはSHAD/SHLD
 # のみSH-3互換でRTEの実装は素のSH-2のままなので、-m3だとRTEの遅延スロットに
@@ -68,7 +82,7 @@ if [ "${1:-}" = "--rom" ]; then
 fi
 
 if [ $# -lt 2 ]; then
-    echo "usage: ./build.sh <出力名> <prog.c> [追加ソース...]" >&2
+    echo "usage: ./build.sh <出力名> <prog.c|prog.cpp> [追加ソース...]" >&2
     exit 1
 fi
 
@@ -89,17 +103,82 @@ if [ "${HOBICOM_SOFTLIB:-0}" != 1 ]; then
         [ -z "$mine" ] && HWLIB="$HWLIB $HERE/$lib"
     done
 fi
+# C++ のソースがあるか
+CXX_MODE=0
+for x in $EXTRA "$PROG"; do
+    case "$x" in *.cpp|*.cc|*.cxx) CXX_MODE=1 ;; esac
+done
+
+if [ "$CXX_MODE" = 0 ]; then
 echo "経路: -$ISA $OPT${CHARSET:+ $CHARSET} crt0_ddr3.S${HWLIB:+ +}$HWLIB${EXTRA:+ + }$EXTRA + $PROG${HOBICOM_SOFTLIB:+ (HOBICOM_SOFTLIB=$HOBICOM_SOFTLIB)}"
 
 sh-elf-gcc "-$ISA" -mb $OPT -nostdlib -ffreestanding -Wall -Wextra \
     -Wl,--no-warn-rwx-segments $CHARSET \
     -I "$HERE" -T "$HERE/ddr3.ld" -Wl,-Map="$OUT_NAME.map" \
     -o "$OUT_NAME.elf" "$HERE/crt0_ddr3.S" $HWLIB $EXTRA "$PROG" -lgcc
+else
+# HOBICOM_CXX=full: ちゃんとした C++ (例外・RTTI・STL)。tools/build-gxx.sh --full で作った物を使う
+CXX_KIND="${HOBICOM_CXX:-light}"
+case "$CXX_KIND" in
+    light) TC="$HERE/toolchain/install" ;;
+    full)  TC="$HERE/toolchain/full/install" ;;
+    *) echo "build.sh: HOBICOM_CXX は light か full ($CXX_KIND)" >&2; exit 1 ;;
+esac
+GXX="${HOBICOM_GXX:-$TC/bin/sh-elf-g++}"
+if [ ! -x "$GXX" ]; then
+    [ "$CXX_KIND" = full ] && how="tools/build-gxx.sh --full" || how="tools/build-gxx.sh"
+    echo "build.sh: C++ ($CXX_KIND) には sh-elf-g++ が要る ($GXX が無い)。$HERE/$how で作る" >&2
+    exit 1
+fi
+CXXRT="$HERE/lib/cxxrt.cpp"
+for x in $EXTRA; do [ "$(basename "$x")" = cxxrt.cpp ] && CXXRT=""; done
+echo "経路: C++ ($CXX_KIND) -$ISA $OPT${CHARSET:+ $CHARSET} crt0_ddr3.S${HWLIB:+ +}$HWLIB${EXTRA:+ + }$EXTRA + $PROG${CXXRT:+ + $CXXRT}${HOBICOM_SOFTLIB:+ (HOBICOM_SOFTLIB=$HOBICOM_SOFTLIB)}"
+
+OBJ_DIR="$OUT_NAME.obj"
+rm -rf "$OBJ_DIR"
+mkdir -p "$OBJ_DIR"
+if [ "$CXX_KIND" = light ]; then
+    CC_="sh-elf-gcc"
+    COMMON="-$ISA -mb $OPT -ffreestanding -Wall -Wextra $CHARSET -I $HERE"
+    CXXFLAGS="-fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -isystem $HERE/include/cxx -isystem /usr/sh-elf/include"
+else
+    # newlib と libstdc++ を使うので -ffreestanding は付けない (付けると libstdc++ が freestanding の分だけになる)。
+    # C も同じ組の gcc で組む (libgcc を揃える)
+    CC_="$(dirname "$GXX")/sh-elf-gcc"
+    COMMON="-$ISA -mb $OPT -Wall -Wextra $CHARSET -I $HERE"
+    CXXFLAGS="-DHB_CXX_FULL"
+fi
+OBJS=""
+n=0
+for src in "$HERE/crt0_ddr3.S" $HWLIB $EXTRA "$PROG" $CXXRT; do
+    n=$((n + 1))
+    base=$(basename "$src"); obj="$OBJ_DIR/$n-${base%.*}.o"
+    case "$src" in
+        *.cpp|*.cc|*.cxx) "$GXX" $COMMON $CXXFLAGS -c "$src" -o "$obj" ;;
+        *)                "$CC_" $COMMON -c "$src" -o "$obj" ;;
+    esac
+    OBJS="$OBJS $obj"
+done
+if [ "$CXX_KIND" = light ]; then
+    sh-elf-gcc "-$ISA" -mb -nostdlib -Wl,--no-warn-rwx-segments \
+        -T "$HERE/ddr3.ld" -Wl,-Map="$OUT_NAME.map" \
+        -o "$OUT_NAME.elf" $OBJS -lgcc
+else
+    # g++ が -lstdc++ -lm -lc -lgcc を付ける。crt0 は自前なので -nostartfiles。
+    # newlib の _sbrk / _write などはプログラムが持つ (lib/newlib_min.c を渡してもよい)
+    "$GXX" "-$ISA" -mb -nostartfiles -Wl,--no-warn-rwx-segments \
+        -T "$HERE/ddr3.ld" -Wl,-Map="$OUT_NAME.map" \
+        -o "$OUT_NAME.elf" $OBJS
+fi
+fi
 sh-elf-objdump -d "$OUT_NAME.elf" > "$OUT_NAME.dis"
 # このコアで動かない命令 (-m3 の pref、SH-3 の制御レジスタ、RTE の遅延スロットの
 # pop、正体不明の .word) が無いかを見る。**.SYS を作る前に**見るので、異常があれば
 # .SYS はできない。HOBICOM_ISA_CHECK=warn で警告だけにできる。tools/check_isa.sh 参照
 rm -f "$OUT_SYS"
 "$HERE/tools/check_isa.sh" "$OUT_NAME.elf" "$OUT_NAME.map"
-sh-elf-objcopy -O binary -j .text -j .data "$OUT_NAME.elf" "$OUT_SYS"
+# C++ のときは例外の表 (.eh_frame) も写す (.text と .data の間にあるので、C の .SYS は 0 で埋まるだけ)
+EH=""
+[ "$CXX_MODE" = 1 ] && EH="-j .eh_frame"
+sh-elf-objcopy -O binary -j .text $EH -j .data "$OUT_NAME.elf" "$OUT_SYS"
 ls -l "$OUT_SYS"

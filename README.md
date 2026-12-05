@@ -112,6 +112,26 @@ Prolog）の`-m2`/`-m3`で異常 0 を確認。例外は betty の`-m3`で、`ti
 `HELLO.SYS`（SDカードに置くファイル）・`hello.elf`・`hello.dis`（逆アセンブル）・
 `hello.map`（リンク時のマップ）が生成される。
 
+### C++（軽い C++、2026-12-05）
+
+`.cpp` / `.cc` / `.cxx` を渡すと C++ で組む（例外・RTTI・STL なし）。g++ は 1 度だけ`tools/build-gxx.sh`で作る
+（`toolchain/install/`、git には入れない）。`main`は`extern "C"`にし、頭で`hb_run_ctors()`を呼ぶ。
+`new`を使うなら`malloc` / `free`はプログラムが用意する。詳しくは`docs/cxx.md`。
+
+```
+tools/build-gxx.sh                                   # 1 度だけ（数分）
+./build.sh prog prog.cpp extra.c libc_min.c
+```
+
+例外・RTTI・STL（`<string>` `<map>` `<sstream>` `<iostream>`など）が要るときは**ちゃんとした C++**。
+libstdc++ と newlib を使う。`main`は`int main()`。newlib の`_sbrk` / `_write`などはプログラムが持つ
+（`lib/newlib_min.c`が最小の物）。.X（リロケータブル）で例外を使う方法も`docs/cxx.md`。
+
+```
+tools/build-gxx.sh --full                            # 1 度だけ（15〜20 分）
+HOBICOM_CXX=full ./build.sh prog prog.cpp lib/newlib_min.c
+```
+
 他プロジェクトから使う場合は、環境変数`HOBICOM_SDK`（使う側の既定はホームディレクトリ直下の`hobicom-sdk`）でこのディレクトリを
 指すか、`-I`/`-T`にこのディレクトリのパスを直接渡す。betty / jintori / hobicom_basic の
 ビルドは`HOBICOM_SDK`でこのやり方をしている（2026-10-18）。
@@ -119,7 +139,7 @@ Prolog）の`-m2`/`-m3`で異常 0 を確認。例外は betty の`-m3`で、`ti
 ## 中身
 
 - `crt0_ddr3.S` -- 起動コード。`.bss`をゼロ埋め→スタックを張る→`main()`を呼ぶ（戻ってこない前提）
-- `ddr3.ld` -- リンカスクリプト。DDR3先頭（`0x20000000`）から配置
+- `ddr3.ld` -- リンカスクリプト。DDR3先頭（`0x20000000`）から配置。C++ のコンストラクタの表（`.init_array` / `.ctors`）も置く
 - `iocs.h` -- IOCS（ファイルI/O・テキスト表示・パッド入力等）のAPI宣言。**IOCS の契約の正本**
 - `hwmap.h` -- レジスタマップ（グラフィック/DMA/音源等のハードウェアレジスタ定義）
 - `fpu_hw.S` -- ハードウェアFPU利用（libgccのソフトフロート`__addsf3`等を横取りする形。
@@ -156,6 +176,10 @@ Prolog）の`-m2`/`-m3`で異常 0 を確認。例外は betty の`-m3`で、`ti
   - 未確認: 0 除算と`INT_MIN / -1`（試験に入れていない）
 - `libc_min.c` -- 最小 libc（memcpy / memset / memmove / strlen / strcmp / strncmp / strncpy /
   strchr / strrchr）。`-nostdlib` の C プログラムでリンクする。元は betty の`betty_libc_sh2.c`
+- `lib/cxxrt.cpp` -- 軽い C++ の実行時に要る物（new / delete、`hb_run_ctors()`など）。C++ の経路で自動でリンクする（`docs/cxx.md`）
+- `lib/newlib_min.c` -- newlib をほびこんにつなぐ最小の物（`_sbrk` / `_write`を UART1 へ など。どれも弱い定義）。ちゃんとした C++ の試験で使う
+- `include/cxx/` -- 偽の C++ ヘッダ（`<cstring>`などは C のヘッダを読むだけ、`<new>`は placement new だけ）
+- `tools/build-gxx.sh` -- sh-elf-g++（GCC 13.2.0）を作る。Ubuntu の`sh-elf-gcc`と版が違うと止まる。`--full`で libstdc++ まで作る（`toolchain/full/`）
 - `build.sh` -- 上記一式を使った最小ビルドスクリプト（`fpu_hw.S` / `div_hw.S` を既定でリンクし、`tools/check_isa.sh` で命令を検査する）
 - `tools/check_isa.sh` / `tools/check_isa_test.sh` -- このコアで動かない命令の検査と、その試験（上の「命令の検査」）
 - `lib/` -- 形式のライブラリ。lze / inflate / tga はハードに依存しない (PC 版でも同じソース)。vgm は実機用の直叩き

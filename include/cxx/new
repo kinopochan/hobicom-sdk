@@ -1,0 +1,9 @@
+/* <new> の代わり (libstdc++ は使わない)。置き場所を指定する new (placement new) だけ */
+#ifndef HB_CXX_NEW
+#define HB_CXX_NEW
+#include <stddef.h>
+inline void *operator new(size_t, void *p) noexcept { return p; }
+inline void *operator new[](size_t, void *p) noexcept { return p; }
+inline void operator delete(void *, void *) noexcept { }
+inline void operator delete[](void *, void *) noexcept { }
+#endif

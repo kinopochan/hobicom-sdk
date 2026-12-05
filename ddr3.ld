@@ -16,6 +16,13 @@
  * _stack_top より十分上にあること。いまの最小は hobicom の
  * FB0 = 0x2001_0000 で、bss_end (~0x2000_12C8) + 32KB = 0x2000_92C8 の
  * 手前なので衝突しない。
+ *
+ * **C++ 用の節 (2026-12-05)。** グローバルなオブジェクトのコンストラクタの表
+ * (.init_array / .ctors) を .data に置き、lib/cxxrt.cpp の hb_run_ctors() が回す。
+ * 名前は C で __init_array_start/_end、__ctors_start/_end (SH の ELF は頭に '_' が付くので
+ * ここでは '_' が 1 つ多い)。.fini_array / .dtors は置くが呼ばない (main から戻らない)。
+ * C だけのプログラムではどれも空で、出来る .SYS は前と同じ。docs/cxx.md
+ * 例外の表 (.eh_frame / .gcc_except_table) も置く (2026-12-05、ちゃんとした C++ のため)。
  */
 MEMORY {
     DDR3 (rwx) : ORIGIN = 0x20000000, LENGTH = 512M
@@ -25,11 +32,38 @@ SECTIONS {
     .text : {
         *(.text.start)
         *(.text*)
+        KEEP(*(.init))
+        KEEP(*(.fini))
         *(.rodata*)
+        *(.gcc_except_table*)
         . = ALIGN(4);
     } > DDR3
 
+    /* 例外の表。ちゃんとした C++ (HB_CXX_FULL) の lib/cxxrt.cpp が __eh_frame_start から libgcc に登録する。
+     * .eh_frame_end は cxxrt.cpp の 0 の 1 語 (表の終わりの印)。C のプログラムでは、libgcc の __divdi3 などの
+     * 表が入るだけで、.SYS には入れない (build.sh は C++ のときだけ -j .eh_frame で写す) */
+    .eh_frame : {
+        ___eh_frame_start = .;
+        KEEP(*(.eh_frame))
+        KEEP(*(.eh_frame_end))
+    } > DDR3
+
     .data : {
+        . = ALIGN(4);
+        ___init_array_start = .;
+        KEEP(*(SORT(.init_array.*)))
+        KEEP(*(.init_array))
+        ___init_array_end = .;
+        ___fini_array_start = .;
+        KEEP(*(SORT(.fini_array.*)))
+        KEEP(*(.fini_array))
+        ___fini_array_end = .;
+        ___ctors_start = .;
+        KEEP(*(SORT(.ctors.*)))
+        KEEP(*(.ctors))
+        ___ctors_end = .;
+        KEEP(*(SORT(.dtors.*)))
+        KEEP(*(.dtors))
         *(.data*)
         . = ALIGN(4);
     } > DDR3

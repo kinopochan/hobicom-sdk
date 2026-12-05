@@ -1,0 +1,2 @@
+/* <cstdint> の代わり (libstdc++ は使わない。C のヘッダを読むだけ。std:: の名前は無い) */
+#include <stdint.h>

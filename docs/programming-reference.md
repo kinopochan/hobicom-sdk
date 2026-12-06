@@ -115,7 +115,7 @@ uint32_t end = hw_mem_user_end();   /* artix 0x3FF0_0000、kintex 0x2FF0_0000 */
 |---|---|---|
 | `0x0000_0000` | 起動 ROM 16KB (読むだけ)。`0x80` に IOCS の入口 (ベクタ 0x20) | 見える (同じ中身) |
 | `0x0100_0000` | **CPU 専用メモリ 64KB** (BRAM、CPU ごとに別の実体、速い、キャッシュ無し)。64KB で折り返す。電源投入時の中身は不定。起動 ROM と CPU1 以降はスタックに先頭 4KB (`0x0100_0000-0x0100_0FFF`、SP の初期値 `0x0100_1000`) を使う | 自分の分 |
-| `0x0200_0000` | I/O ブロック (§3.1) | **FPU / CORDIC / vblank (+0x1C、+0xE4) だけ** |
+| `0x0200_0000` | I/O ブロック (§3.1) | **FPU / CORDIC / vblank (+0x1C、+0xE4) / 1ms 割り込み (+0xE0、+0xEC の `[1]`) だけ** |
 | `0x0201_0000` | CPU 情報エリア (§3.2) | 見える (CPUID は自分) |
 | `0x0202_0000` | CPU 起動メールボックス (§12.2) | 見える |
 | `0x0203_0000` | **共有 RAM 64KB** (全 CPU で 1 つ、キャッシュ無し、0-wait、CPU が 1 個でもある)。先頭 32 語 (`+0x00-0x7C`) は CAS.L 用スロットとして約束している (中身は同じ RAM)。電源投入時の中身は不定 | 見える |
@@ -148,10 +148,10 @@ uint32_t end = hw_mem_user_end();   /* artix 0x3FF0_0000、kintex 0x2FF0_0000 */
 | `+0xA0-0xA8` | `UART_DATA/STATUS/BAUD` | UART1 (キーボード変換機 CH9350 と共有の受信。普段は使わない) |
 | `+0xB0-0xB8` | `UART2_*` | UART2 (シリアルプリンタ用) |
 | `+0xC0-0xDF` | — | キーボード (CH9350)。**IOCS の `iocs_getkey` を使う** |
-| `+0xE0` | `IRQ_ENABLE` | 割り込みの許可 `[0]` vblank `[1]` 1ms `[2]` W5500 `[3]` EXT `[4]` ラスタ |
+| `+0xE0` | `IRQ_ENABLE` | 割り込みの許可 `[0]` vblank `[1]` 1ms `[2]` W5500 `[3]` EXT `[4]` ラスタ。CPU1 以降は `[1]` だけ (CPU ごと、§8) |
 | `+0xE4` | `VBLANK_LATCH` | `[0]` = 前回読んでから vblank があった。**読むと消える** (CPU ごと) |
 | `+0xE8` | `IRQ_DBG` | `[15:0]` vblank の回数 `[19:16]` 要求レベル |
-| `+0xEC` | `IRQ_PEND` | 割り込みの保留 `[0]` vblank `[1]` 1ms `[4]` ラスタ。**1 を書いて消す** (§8) |
+| `+0xEC` | `IRQ_PEND` | 割り込みの保留 `[0]` vblank `[1]` 1ms `[4]` ラスタ。**1 を書いて消す** (§8)。CPU1 以降は `[1]` だけ |
 | `+0xF0/F4/F8` | `TEMP_RAW/TEMP_C/TEMP_CAL` | FPGA の温度 (`TEMP_C` = 摂氏、符号付き) |
 
 ### 3.2 CPU 情報エリア `0x0201_0000`
@@ -160,9 +160,13 @@ uint32_t end = hw_mem_user_end();   /* artix 0x3FF0_0000、kintex 0x2FF0_0000 */
 |---|---|---|---|
 | `+0x00` | `CPUINFO_CPUID` | R | 自分の CPU 番号 (0〜) |
 | `+0x04` | `CPUINFO_PRESENT` | R | 存在する CPU のビット列 (bit n = CPU n。CPU0 は bit0) |
-| `+0x08` | (CACHE_CLEAR_ALL) | W | 全 CPU のキャッシュを捨てる (値は無視) |
-| `+0x0C` | (CACHE_CLEAR_SELF) | W | 自分のキャッシュを捨てる (値は無視) |
 | `+0x10` | `CPUINFO_MEM_SIZE` | R | DDR3 の実容量 (バイト)。`hw_mem_size()` |
+| `+0x20` | `CPUINFO_CACHE_MODE` | R/W | 自分のキャッシュ `[0]` 0 = ライトスルー (電源投入時) / 1 = ライトバック (§12.4) |
+| `+0x24` | `CPUINFO_CACHE_FLUSH` | R/W | 書く: 自分の汚れた行を DDR3 に書き出す (終わるまで待たされる)。読む: 汚れた行の数 |
+| `+0x28` | `CPUINFO_CACHE_CLR_SELF` | W | 自分のキャッシュを書き出してから捨てる (値は無視。終わるまで待たされる) |
+| `+0x2C` | `CPUINFO_CACHE_CLR_ALL` | R/W | 書く: 全 CPU のキャッシュを書き出してから捨てる (書いた CPU は待たない)。読む: まだ終わっていない CPU のビット列 |
+
+* `+0x08` / `+0x0C` は前の番地 (CLR_ALL / CLR_SELF と同じ動き)。当面残っているが、新しく書くものは `+0x28` / `+0x2C` を使う
 
 ---
 
@@ -373,7 +377,10 @@ static int key_pressed(int code)        /* code の押し始め (前回は押さ
 ## 8. 時間と割り込み
 
 * 時間: `TMR_US` (1µs)、`TMR_MS` (1ms)。どちらも 32bit で回る。差は `(uint32_t)(now - t0)` で取る。**CPU0 だけ**
-* 割り込みは CPU0 だけ (CPU1 以降には無い)
+* 割り込みは CPU ごと。**CPU1 以降にあるのは 1ms (`[1]`) だけ** (CPU ごとに別の実体、番地・ビット・レベル・ベクタは
+  CPU0 と同じで、同じハンドラがどの CPU でも動く)。vblank / ラスタ / W5500 / EXT は CPU0 だけ。
+  CPU1 以降が時間を数えたいなら、`TMR_*` は見えないので自分の 1ms 割り込みで数える。使う手順は下と同じ
+  (その CPU で自分の VBR → `IRQ_ENABLE = 0x02` → IMASK を下げる → ハンドラで `IRQ_PEND = 0x02`)
 
 | 要因 | レベル | ベクタ | 許可 (`IRQ_ENABLE`) | 消す (`IRQ_PEND` に書く) |
 |---|---|---|---|---|
@@ -579,9 +586,9 @@ static void psg_silence(void) { int ch; for (ch = 0; ch < 4; ch++) psg_cmd((uint
 * CPU0 が `main()` を走らせる。CPU1 以降は起動 ROM の中で、自分のメールボックスの START_GO が 0 でなくなるのを
   待っている (§12.2)
 * **CPU ごとに持つもの:** CPU 専用メモリ 64KB (`0x0100_0000`)、FPU、CORDIC、DMA、DDR3 のキャッシュ (16KB)、
-  vblank のラッチ。**全 CPU で 1 つのもの:** 共有 RAM、DDR3
+  vblank のラッチ、1ms 割り込み。**全 CPU で 1 つのもの:** 共有 RAM、DDR3
 * **CPU1 以降に見えないもの:** I/O の大部分 (タイマー、キー、パッド、SD、UART など)、音、テキスト VRAM、
-  画面レジスタ (DMA 以外)、8bpp パレット。割り込みも無い。**画面の設定・IOCS・時間の計測・入力は CPU0 がやる**
+  画面レジスタ (DMA 以外)、8bpp パレット。割り込みは 1ms だけある (§8)。**画面の設定・IOCS・時間の計測・入力は CPU0 がやる**
 * CPU1 以降のスタックは自分の CPU 専用メモリの先頭 4KB (SP = `0x0100_1000` から下へ)。**大きいローカル変数は
   置けない** (4KB を越えると CPU 専用メモリの 4KB より上を壊す。そこを使っていなければ 64KB まで伸びる)
 * CPU1 以降は CPU0 と同じプログラム (同じ `.text`、DDR3) の関数を走らせる。グローバル変数も同じ DDR3 だが、
@@ -594,16 +601,23 @@ static void psg_silence(void) { int ch; for (ch = 0; ch < 4; ch++) psg_cmd((uint
 | `+0x00` | START_PC | 飛ぶ先の番地 |
 | `+0x04` | START_GO | 0 以外で飛ぶ (リセットで 0) |
 | `+0x08` | RESET | `[0]` = 1 の間 CPU n をリセットに保つ (CPU0 には無い)。ROM の待ちループにいる間だけ使う |
+| `+0x0C` | KILL | `[0]` に 1 を書くと CPU n に MRES (マニュアルリセット) を入れる。受け付けると 0 に戻る (読むと要求中か分かる)。CPU0 には無い |
 
 ```c
-#define MB_PC(n) (*(volatile uint32_t *)(0x02020000u + (n) * 0x10u))
-#define MB_GO(n) (*(volatile uint32_t *)(0x02020004u + (n) * 0x10u))
-CACHE_CLEAR_ALL = 0;                 /* 起こす前に全部のキャッシュを捨てる */
-for (c = 1; c < ncpu; c++) { MB_GO(c) = 0; MB_PC(c) = (uint32_t)worker_main; MB_GO(c) = 1; }
+CPUINFO_CACHE_CLR_ALL = 0;           /* 起こす前に全部のキャッシュを捨てる */
+for (c = 1; c < ncpu; c++) {
+    MBOX_START_GO(c) = 0; MBOX_START_PC(c) = (uint32_t)worker_main; MBOX_START_GO(c) = 1;
+}
 /* そのあと、各 CPU が共有 RAM に「起きた」印を書くのを待つ (時間切れつき) */
 ```
 
 * `worker_main` は戻らない関数にする (`__attribute__((noreturn))`、無限ループ)。最初に自分のキャッシュを捨てる
+* `hwmap.h` に `MBOX_START_PC(n)` / `MBOX_START_GO(n)` / `MBOX_RESET(n)` / `MBOX_KILL(n)` がある
+* **走っている CPU を止めて別の仕事をさせる (KILL):** `MBOX_START_GO(n) = 0` → `MBOX_KILL(n) = 1` →
+  `MBOX_KILL(n)` が 0 になるまで待つ → `START_PC` / `START_GO` で起こし直す。KILL は命令の切れ目で入るので、
+  RESET と違って DDR3 / 共有 RAM の取引や CAS.L の途中でも安全。入ると SR の I = 15、VBR = 0、1ms の
+  ENABLE / PEND = 0 で ROM の起動待ちに戻る。**その CPU の DMA は止まらない** (積んだぶんを終えて止まる) ので、
+  DMA の busy が 0 になるのを待ってから使う (DMA は CPU ごとでほかの CPU からは見えないので、起こされた側が最初に待つ)
 
 ### 12.3 共有 RAM と CAS.L
 
@@ -640,10 +654,14 @@ static uint32_t claim(volatile uint32_t *ctr, uint32_t n, uint32_t lim)
 
 ### 12.4 キャッシュ
 
-* DDR3 は CPU ごとのキャッシュ (16KB) を通る。**ライトスルー** (書けば DDR3 に届く) で、書くとその行は捨てられる
+* DDR3 は CPU ごとのキャッシュ (16KB) を通る。電源投入時は **ライトスルー** (書けば DDR3 に届く) で、書くとその行は捨てられる
 * **CPU 間でキャッシュはそろわない。** ほかの CPU (や DMA) が DDR3 に書いたものを読む前に、自分のキャッシュを捨てる:
-  `*(volatile uint32_t *)0x0201000Cu = 0;` (CACHE_CLEAR_SELF、自分の全体) か `0x02010008` (CLEAR_ALL、全 CPU)。
+  `CPUINFO_CACHE_CLR_SELF = 0;` (自分の全体) か `CPUINFO_CACHE_CLR_ALL = 0;` (全 CPU) (`hwmap.h`、§3.2)。
   **範囲を限った捨て方は無い** (命令も引き直しになるので、頻繁にはやらない)
+* **ライトバック** (`CPUINFO_CACHE_MODE = 1`、CPU ごと) にすると書きがキャッシュの中で終わる (書きの多い処理で 1.6〜2.6 倍)。
+  そのかわり DDR3 を直接読むもの (画面・DMA・PCM・ほかの CPU) には **`CPUINFO_CACHE_FLUSH` するまで見えない**。
+  画面・DMA の転送元・PCM のバッファは使わせる前に FLUSH、DMA を始める前にも FLUSH (書き先に汚れを残さない)、
+  ほかの CPU へは「書く → FLUSH → 知らせる」。決まりの全部は `hwmap.h` の CPUINFO_CACHE_* の前のコメント
 * 結果を DDR3 に書いて CPU0 が集める形なら: 各 CPU が書き終えたことを共有 RAM で知らせる → CPU0 が CLEAR_SELF → 読む
 * フレームバッファに描くだけなら (表示は DDR3 を直接読む) 捨てなくてよい
 
@@ -760,8 +778,8 @@ typedef volatile uint32_t vu32;
 #define S_ALIVE(n) SHR(0x300 + (n) * 4)                /* CPU n が起きた印 */
 #define MB_PC(n)  (*(vu32 *)(0x02020000u + (n) * 0x10u))
 #define MB_GO(n)  (*(vu32 *)(0x02020004u + (n) * 0x10u))
-#define CLR_SELF  (*(vu32 *)0x0201000Cu)
-#define CLR_ALL   (*(vu32 *)0x02010008u)
+#define CLR_SELF  CPUINFO_CACHE_CLR_SELF              /* hwmap.h */
+#define CLR_ALL   CPUINFO_CACHE_CLR_ALL
 #define NWORK     100000u                               /* 仕事の数 */
 #define CHUNK     64u                                   /* 1 回に取る数 */
 

@@ -76,7 +76,7 @@
 #define TEMP_CAL         MMIO32(IO_BASE + 0xF8u)   /* [31:20]所要 10ms / [7:0]やり直し回数 */
 
 /* 割り込み  I/O ブロック +0xE0 (1ms/µs カウンタは +0x08/+0x0C にある) */
-#define IRQ_ENABLE       MMIO32(IO_BASE + 0xE0u)   /* [0]vblank [1]1ms [2]W5500 [3]EXT [4]ラスタ */
+#define IRQ_ENABLE       MMIO32(IO_BASE + 0xE0u)   /* [0]vblank [1]1ms [2]W5500 [3]EXT [4]ラスタ。CPU1 以降は [1] だけ (CPU ごとの 1ms) */
 #define VBLANK_LATCH     MMIO32(IO_BASE + 0xE4u)   /* bit0 = 前回読んでから vblank。読むとクリア (取りこぼし検出) */
 #define IRQ_DBG          MMIO32(IO_BASE + 0xE8u)   /* [15:0]vblank 回数 [19:16]要求レベル */
 #define IRQ_PEND         MMIO32(IO_BASE + 0xECu)   /* 保留 [0]vblank [1]1ms [4]ラスタ。1 を書いて消す。ハンドラは入ってすぐ自分のビットを消す (2026-10-18〜) */
@@ -135,6 +135,19 @@
 #define CPUINFO_CACHE_CLR_SELF  MMIO32(CPUINFO_BASE + 0x28u)  /* W 書き出してから自分のキャッシュを消す (終わるまで待たされる。汚れが無ければ 1 clk) */
 #define CPUINFO_CACHE_CLR_ALL   MMIO32(CPUINFO_BASE + 0x2Cu)  /* W 全 CPU が書き出してから消す (書いた CPU は待たない)。R まだ終わっていない CPU のビット列 */
 /* 旧番地: +0x08 は CLR_ALL、+0x0C は CLR_SELF と同じ (当面だぶって置く。新しく書くものは上を使う) */
+
+/* CPU 起動メールボックス 0x0202_0000 + n*0x10 (n = CPU 番号。hobicom-artix rtl/cpu_mbox.v、
+ * docs/multi-cpu-plan.md §5p)。CPU1 以降は起動 ROM の中で自分の START_GO が 0 でなくなるのを待つ。
+ * KILL (2026-11-16〜): [0] に 1 を書くと CPU n に MRES (マニュアルリセット) を入れる。受け付けると 0 に戻る
+ * (読むと要求中か分かる)。命令の切れ目で入るので、DDR3 / 共有 RAM の取引や CAS.L の途中でも安全。
+ * 入ると SR.I = 15、VBR = 0、1ms の ENABLE / PEND = 0 で起動 ROM の待ちに戻る。その CPU の DMA は止まらない。
+ * 手順: START_GO = 0 → KILL = 1 → KILL が 0 になるまで待つ → START_PC / START_GO。DMA は CPU ごとでほかから
+ * 見えないので、起こされた側が最初に自分の DMA の busy が 0 になるのを待つ */
+#define MBOX_BASE        0x02020000u
+#define MBOX_START_PC(n) MMIO32(MBOX_BASE + (n) * 0x10u + 0x00u)  /* R/W 飛ぶ先の番地 */
+#define MBOX_START_GO(n) MMIO32(MBOX_BASE + (n) * 0x10u + 0x04u)  /* R/W 0 以外で飛ぶ (リセットで 0) */
+#define MBOX_RESET(n)    MMIO32(MBOX_BASE + (n) * 0x10u + 0x08u)  /* R/W [0]=1 の間 CPU n をリセットに保つ (CPU0 には無い。ROM の待ちにいる間だけ) */
+#define MBOX_KILL(n)     MMIO32(MBOX_BASE + (n) * 0x10u + 0x0Cu)  /* R/W [0] 1 を書くと CPU n に MRES。受け付けると 0 (CPU0 には無い) */
 
 /* CPU 専用 RAM 0x0100_0000 (64KB、2026-10-30 に 4KB から。CPU ごとに別の実体)。
  * 起動 ROM は先頭 4KB をスタックに使う (上端 0x0100_1000)。DDR3 で動くプログラムは自由に使ってよい */

@@ -5,6 +5,11 @@
  *   - VGM 本体は呼び出し側のバッファをそのまま読む (betty は固定番地 0x2C000000 へコピーしていた)
  *   - HW_W32 / HW_R32 (betty の HAL) → hwmap.h の AUD_OPLL / AUD_PSG / TMR_MS を直叩き
  * コマンドの解釈・冪等ダブリング (psg の (b<<8)|b)・時間の進め方・シャドウは betty 版のまま。
+ *
+ * 足したもの: DAC ストリーム制御 (VGM 1.60、0x90-0x95) で YM2612 の DAC を鳴らす物を、PCM プレイヤで鳴らす
+ * (ほびこんトラッカーの書き出す VGM)。8bit unsigned、8000 / 16000 Hz、1 バイトずつ進む物だけ。
+ * データブロック (0x67 型 0x00) は写さずにその場で鳴らす。PSTA / PEND は 32bit 語の番号なので、データの頭が
+ * 4 バイト境界になければ語の番号を切り上げる (頭の 0-3 サンプルを飛ばす。バイトの並びはそのまま)。
  */
 #include "vgm.h"
 #include "hwmap.h"
@@ -49,6 +54,66 @@ static void psg_byte(uint8_t b)
     AUD_PSG = ((uint32_t)b << 8) | b;
 }
 
+static const uint8_t *g_buf;           /* 呼び出し側のバッファ (コピーしない) */
+static uint32_t g_len;                 /* 実バイト数 */
+static uint32_t g_pos;                 /* 次に読むオフセット */
+
+/* --- DAC ストリーム (0x90-0x95) → PCM プレイヤ --- */
+static uint32_t g_pcm_addr;            /* データブロック (型 0x00) の中身の番地。0 = まだ無い */
+static uint32_t g_pcm_len;             /* そのバイト数 */
+static uint8_t  g_st_id = 0xFF;        /* 0x90 で YM2612 の DAC に結ばれたストリーム。0xFF = 無い */
+static uint8_t  g_st_fmt_ok;           /* 0x91: 型 0x00、1 バイトずつ */
+static uint32_t g_st_rate;             /* 0x92 のレート (Hz) */
+
+static uint8_t  g_pcm_on;              /* VGM が PCM プレイヤを鳴らした (鳴らしていない VGM はゲームの PCM に触らない) */
+
+static void pcm_off(void)
+{
+    if (g_pcm_on) { AUD_PCTL = 0; g_pcm_on = 0; }
+}
+
+static void stream_reset(void)
+{
+    pcm_off();
+    g_pcm_addr = 0;
+    g_pcm_len = 0;
+    g_st_id = 0xFF;
+    g_st_fmt_ok = 0;
+    g_st_rate = 0;
+}
+
+/* データの pos バイト目から len バイト (len = 0 ならデータの終わりまで) を鳴らす。loop は PCM のループ。 */
+static void stream_play(uint32_t pos, uint32_t len, int loop)
+{
+    pcm_off();
+    if (!g_pcm_addr || !g_st_fmt_ok || pos >= g_pcm_len) return;
+    if (g_st_rate != 8000u && g_st_rate != 16000u) return;
+    if (len == 0 || len > g_pcm_len - pos) len = g_pcm_len - pos;
+    uint32_t a = g_pcm_addr + pos - 0x20000000u;
+    uint32_t sta = (a + 3u) >> 2;               /* 切り上げ: 頭の 0-3 サンプルを飛ばす */
+    uint32_t end = (a + len) >> 2;              /* 切り捨て: 末尾の 0-3 サンプルを落とす */
+    if (end <= sta) return;
+    AUD_PSTA = sta;
+    AUD_PEND = end;
+    AUD_PCTL = 1u | (loop ? 2u : 0u) | (g_st_rate == 16000u ? 4u : 0u);
+    g_pcm_on = 1;
+}
+
+static uint32_t rd32(uint32_t off)
+{
+    return (uint32_t)g_buf[off] | ((uint32_t)g_buf[off + 1] << 8)
+         | ((uint32_t)g_buf[off + 2] << 16) | ((uint32_t)g_buf[off + 3] << 24);
+}
+
+/* 後ろに n バイトあれば g_pos を n 進めてその頭を返す。足りなければ -1 */
+static int32_t take(uint32_t n)
+{
+    if (g_len - g_pos < n) return -1;
+    uint32_t p = g_pos;
+    g_pos += n;
+    return (int32_t)p;
+}
+
 static void opll_silence(void)
 {
     for (uint8_t a = 0x20; a <= 0x28; a++) opll_write(a, 0x00);
@@ -60,9 +125,6 @@ static void psg_silence(void)
         psg_byte((uint8_t)(0x90u | (ch << 5) | 0x0Fu));
 }
 
-static const uint8_t *g_buf;           /* 呼び出し側のバッファ (コピーしない) */
-static uint32_t g_len;                 /* 実バイト数 */
-static uint32_t g_pos;                 /* 次に読むオフセット */
 static uint32_t g_data_start, g_loop_start;
 static uint32_t g_due;                 /* 絶対 ms 目標 */
 static uint32_t g_samp_rem;            /* 端数（sample*1000、< 44100） */
@@ -76,11 +138,7 @@ static int fget(void)
     return g_buf[g_pos++];
 }
 
-static uint32_t hu32(uint32_t off)
-{
-    return (uint32_t)g_buf[off] | ((uint32_t)g_buf[off + 1] << 8)
-         | ((uint32_t)g_buf[off + 2] << 16) | ((uint32_t)g_buf[off + 3] << 24);
-}
+#define hu32 rd32
 
 void vgm_stop(void)
 {
@@ -88,6 +146,7 @@ void vgm_stop(void)
     if (g_active) {
         opll_silence();
         psg_silence();
+        pcm_off();
         g_active = 0;
     }
     g_lock = 0;
@@ -99,6 +158,7 @@ int vgm_start_mem(const uint8_t *buf, uint32_t len)
     g_active = 0;               /* 準備中に割込み pump が走らないように */
     opll_silence();
     psg_silence();
+    stream_reset();
 
     if (buf == 0 || len < 0x40) { g_lock = 0; return 0; }
     g_buf = buf;
@@ -123,6 +183,9 @@ int vgm_start_mem(const uint8_t *buf, uint32_t len)
     g_loop_samples  = (loop_rel != 0) ? hu32(0x20) : 0;
     g_played = 0;
     g_loops = 0;
+
+    /* PCM プレイヤは DDR3 を直接読む。ライトバックで置いた VGM も見えるように書き出しておく */
+    CPUINFO_CACHE_FLUSH = 0;
 
     g_pos = g_data_start;
     g_due = TMR_MS;
@@ -188,6 +251,7 @@ void vgm_pump(void)
         end:
             opll_silence();
             psg_silence();
+            pcm_off();                  /* ループ点の後ろの 0x93 で鳴らし直す */
             g_pos = g_loop_start;
             g_played = (g_loop_samples && g_total_samples >= g_loop_samples)
                      ? g_total_samples - g_loop_samples : 0;
@@ -197,12 +261,74 @@ void vgm_pump(void)
             return;
         case 0x4F: (void)fget(); break;              /* GG stereo（mono機なので捨てる） */
         case 0x67: {                                  /* data block: 0x66 tt size(LE) + data */
-            (void)fget(); (void)fget();
-            int s0 = fget(), s1 = fget(), s2 = fget(), s3 = fget();
-            if (s0 < 0 || s3 < 0) { c = 0x66; goto end; }
-            uint32_t sz = (uint32_t)s0 | ((uint32_t)s1 << 8)
-                        | ((uint32_t)s2 << 16) | ((uint32_t)s3 << 24);
+            int32_t h = take(6);
+            if (h < 0) { c = 0x66; goto end; }
+            uint8_t tt = g_buf[h + 1];
+            uint32_t sz = rd32((uint32_t)h + 2u) & 0x7FFFFFFFu;   /* bit31 = 2 個目のチップ */
+            if (sz > g_len - g_pos) { c = 0x66; goto end; }
+            /* 型 0x00 (YM2612 の PCM) の最初の 1 つだけ覚える (2 つ目からはつながった扱いになるが未対応) */
+            if (tt == 0x00 && !g_pcm_addr) {
+                g_pcm_addr = (uint32_t)(unsigned long)(g_buf + g_pos);
+                g_pcm_len = sz;
+                if (g_pcm_addr < 0x20000000u) g_pcm_addr = 0;     /* DDR3 でなければ PCM プレイヤは読めない */
+            }
             g_pos += sz;
+            break;
+        }
+        /* --- DAC ストリーム制御 (VGM 1.60)。ストリームは YM2612 の DAC に結ばれた 1 本だけ扱う --- */
+        case 0x90: {                                  /* ss tt pp cc: ストリームをチップに結ぶ */
+            int32_t h = take(4);
+            if (h < 0) { c = 0x66; goto end; }
+            if ((g_buf[h + 1] & 0x7Fu) == 0x02 && g_buf[h + 2] == 0x00 && g_buf[h + 3] == 0x2A) {
+                if (g_st_id != g_buf[h]) { pcm_off(); g_st_fmt_ok = 0; g_st_rate = 0; }
+                g_st_id = g_buf[h];
+            } else if (g_st_id == g_buf[h]) {
+                pcm_off();
+                g_st_id = 0xFF;
+            }
+            break;
+        }
+        case 0x91: {                                  /* ss dd ll bb: データの型、1 回の進み */
+            int32_t h = take(4);
+            if (h < 0) { c = 0x66; goto end; }
+            if (g_buf[h] == g_st_id)
+                g_st_fmt_ok = g_buf[h + 1] == 0x00 && g_buf[h + 2] == 1 && g_buf[h + 3] == 0;
+            break;
+        }
+        case 0x92: {                                  /* ss ff ff ff ff: レート */
+            int32_t h = take(5);
+            if (h < 0) { c = 0x66; goto end; }
+            if (g_buf[h] == g_st_id) g_st_rate = rd32((uint32_t)h + 1u);
+            break;
+        }
+        case 0x93: {                                  /* ss aaaaaaaa mm llllllll: 鳴らし始め */
+            int32_t h = take(10);
+            if (h < 0) { c = 0x66; goto end; }
+            if (g_buf[h] != g_st_id) break;
+            uint32_t pos = rd32((uint32_t)h + 1u);
+            uint8_t  mm  = g_buf[h + 5];
+            uint32_t ln  = rd32((uint32_t)h + 6u);
+            if (pos == 0xFFFFFFFFu || (mm & 0x80u)) { pcm_off(); break; }   /* 位置そのまま・逆再生は未対応 */
+            switch (mm & 0x0Fu) {
+            case 1:  break;                                     /* コマンドの数 = バイト数 (1 バイトずつ) */
+            case 2:  ln *= g_st_rate / 1000u; if (!ln) ln = 1; break;   /* ms (レートは 8000 / 16000) */
+            default: ln = 0; break;                             /* 3 = データの終わりまで (0 = 前の長さ、も同じ扱い) */
+            }
+            stream_play(pos, ln, (mm & 0x10u) != 0);
+            break;
+        }
+        case 0x94: {                                  /* ss: 止める (0xFF = 全部) */
+            int32_t h = take(1);
+            if (h < 0) { c = 0x66; goto end; }
+            if (g_buf[h] == g_st_id || g_buf[h] == 0xFF) pcm_off();
+            break;
+        }
+        case 0x95: {                                  /* ss bbbb ff: 短い形。ブロック 0 だけ */
+            int32_t h = take(4);
+            if (h < 0) { c = 0x66; goto end; }
+            if (g_buf[h] != g_st_id) break;
+            if (g_buf[h + 1] == 0 && g_buf[h + 2] == 0) stream_play(0, 0, g_buf[h + 3] & 1u);
+            else pcm_off();
             break;
         }
         default:
@@ -217,6 +343,8 @@ void vgm_pump(void)
         }
     }
 }
+
+int vgm_uses_pcm(void) { return g_active && g_pcm_addr != 0; }
 
 const volatile VgmShadow *vgm_shadow(void) { return &g_sh; }
 

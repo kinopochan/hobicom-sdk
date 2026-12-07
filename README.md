@@ -193,9 +193,16 @@ HOBICOM_CXX=full ./build.sh prog prog.cpp lib/newlib_min.c
     行をまたぐ RLE も扱う。ファイルを読むのは呼び出し側 (LZE / gzip で包んだものは先に展開)
   - `vgm.c` / `vgm.h` -- VGM プレイヤー (YM2413 + SN76489)。**メモリ上の生の VGM だけ**を `vgm_start_mem()` で
     受け取り (コピーしない)、1ms 割り込みか待ちループから `vgm_pump()` を回す。`hwmap.h` の
-    `AUD_OPLL` / `AUD_PSG` / `TMR_MS` を直叩き。表示用のレジスタのシャドウ (`vgm_shadow()`) あり
+    `AUD_OPLL` / `AUD_PSG` / `TMR_MS` を直叩き。表示用のレジスタのシャドウ (`vgm_shadow()`) あり。
+    YM2612 の DAC を DAC ストリーム制御 (0x90-0x95) で鳴らす VGM (ほびこんトラッカーの PCM 入り) は PCM プレイヤで鳴らす
+    (トラッカーの曲をそのまま鳴らすための物。PCM プレイヤを占有するのでゲームには向かない)
   - `vgm_file.c` -- おまけの `vgm_load()`。ファイルを読み、`.VGL` (LZE) / `.VGZ` (gzip) なら展開して生の VGM を返す
     (`iocs.h` と lze / inflate を使う)
+  - `htrk.c` / `htrk.h` ほか -- ほびこんトラッカー (Protracker 方式の作曲ソフト) の曲 (.HBT) の再生ルーチン。OPLL + PSG +
+    PCM (CPU で 8 本まで混ぜる) を 1ms 割り込みの `htrk_tick_ms()` から鳴らす。`htrk_file.c` が .HBT を読む / 書く、
+    `htrk_hw.c` が音源への書き込みと PCM の輪のバッファ、`htrk_vgm.c` が曲を VGM にする (要る人だけ)。
+    `htrk.c` / `htrk_file.c` / `htrk_vgm.c` はハードに依存しない (`-DHTRK_HOST`)。詳しくは `docs/htrk.md`。
+    **元はトラッカー側** (試験を持っている)。直したらトラッカーの inbox に知らせる
   - `kbd.c` / `kbd.h` -- キー入力の共通部品。`kbd_poll()` で押したキーを文字 (ほびこんコード) か `KEY_*` で返す。
     GETKEYEV (古い ROM なら GETKEY の差分)、英語配列、F12 でかな (英 → カナ → かな)、F11 でローマ字 ⇔
     かな直接 (JIS かな配列)、キーリピート (`kbd_set_repeat()`、既定 400ms / 40ms、0 で止める)。
@@ -213,6 +220,9 @@ HOBICOM_CXX=full ./build.sh prog prog.cpp lib/newlib_min.c
 - `examples/hello/` -- 動作確認用の最小サンプル（ASCII文字プレーン(面0)にテキストを表示するだけ）
 - `examples/hbvplay/` -- `lib/hbv_play.c` の確認用プレイヤー。SD 直下の `MOVIE.HBV` を再生 (分散配置なら
   ストリーミング)、キーボードの ← → / PageUp・PageDown でシーク
+- `examples/hbtplay/` -- `lib/htrk*.c` の見本。SD 直下の .HBT を選んで鳴らす (PCM も)。組み方は `hbtplay.c` の頭
+- `examples/sndtest/` -- 音の lib をまとめて確かめる。SD 直下の .VGM / .HBT を選んで鳴らし、PCM のレジスタを出す。
+  B で PCM の効果音の代わり (曲が PCM を使っていないときだけ)
 - `firmware/` -- ブート ROM (sdboot / IOCS / FatFs)。`./build.sh --rom` で `sdboot.bin` を作る
 
 ### 文字の出し方

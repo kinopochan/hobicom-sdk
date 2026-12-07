@@ -574,7 +574,11 @@ static void psg_tone(int ch, unsigned period, unsigned att)          /* att 0 = 
 static void psg_silence(void) { int ch; for (ch = 0; ch < 4; ch++) psg_cmd((uint8_t)(0x9Fu | ch << 5), (uint8_t)(0x9Fu | ch << 5)); }
 /* 起動時に psg_silence()。ビープ: psg_tone(0, 112, 0); iocs_sleep_ms(100); psg_tone(0, 112, 15); (iocs_beep と同じ音) */
 ```
-* VGM の再生: `lib/vgm.c` (`vgm_load` → `vgm_start_mem` → `vgm_pump()` を 1ms の割り込みか待ちループから回す)
+* VGM の再生: `lib/vgm.c` (`vgm_load` → `vgm_start_mem` → `vgm_pump()` を 1ms の割り込みか待ちループから回す)。
+  YM2612 の DAC を DAC ストリーム制御 (0x90-0x95) で鳴らす VGM (ほびこんトラッカーの PCM 入りの書き出し) は、
+  データブロックをその場で PCM プレイヤに渡して鳴らす (8bit、8000 / 16000 Hz)。**その間 PCM プレイヤは VGM が使う**。
+  トラッカーの曲をそのまま鳴らすための物で、**ゲームには向かない** (大きい。効果音で PCM プレイヤを横取りすると、
+  曲の PCM はループで頭に戻るまで鳴らない)。ゲームで PCM の BGM と効果音を両方使うなら htrk (`docs/htrk.md`)
 
 ---
 
@@ -698,10 +702,11 @@ __asm__ (
 | `tga.c` / `tga.h` | TGA (16bpp、RLE) を RGB565 に: `tga_info`、`tga_decode(src, len, dst, stride, keycol)` |
 | `lze.c` / `lze.h` | LZE の展開 (`"LZE\x1a"` で始まるもの): `lze_is_wrapped`、`lze_decode` |
 | `inflate.c` / `inflate.h` | gzip の展開: `gzip_is`、`gzip_decode` |
-| `vgm.c` / `vgm_file.c` / `vgm.h` | VGM (YM2413 + SN76489) の再生: `vgm_load`、`vgm_start_mem`、`vgm_pump`、`vgm_stop` |
+| `vgm.c` / `vgm_file.c` / `vgm.h` | VGM (YM2413 + SN76489、YM2612 の DAC ストリームは PCM で) の再生: `vgm_load`、`vgm_start_mem`、`vgm_pump`、`vgm_stop` |
 | `hbv.c` / `hbv_play.c` / `hbv.h` | HBV (ほびこんの動画) の再生 (`docs/hbv-format.md`) |
+| `htrk.c` / `htrk_file.c` / `htrk_hw.c` / `htrk.h` ほか | ほびこんトラッカーの曲 (.HBT) の再生 (OPLL + PSG + PCM): `htrk_load_mem`、`htrk_play`、`htrk_tick_ms`、`htrk_stop`。`docs/htrk.md` |
 
-見本: `sdk/examples/` (`hello`、`fontdemo`、`textcon`、`hbvplay`)。道具: `sdk/tools/` (`bdf2hfnt.py`、`hbv_encode.py`、`check_isa.sh`)。
+見本: `sdk/examples/` (`hello`、`fontdemo`、`textcon`、`hbvplay`、`hbtplay`、`sndtest`)。道具: `sdk/tools/` (`bdf2hfnt.py`、`hbv_encode.py`、`check_isa.sh`)。
 画像を RGB565 の生のデータにする道具 (`img2rgb565.py`) や、`.SYS` の後ろにデータを継ぐ道具 (`append_bin.py`) は
 hobicom-artix の `tools/` にある (起動 ROM はファイル全体を `0x2000_0000` から読むので、継いだデータは
 `0x2000_0000 + ファイル内の位置` にある)

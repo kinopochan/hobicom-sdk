@@ -1,0 +1,15 @@
+/* htrk_hw.h -- 実機の PCM の設定 (htrk_hw.c)。SPDX-License-Identifier: 0BSD */
+#ifndef HTRK_HW_H
+#define HTRK_HW_H
+
+#include <stdint.h>
+
+#define HTRK_HW_LEAD_MS 16     /* 既定: 再生位置の 16ms 先まで書いておく (PCM は OPLL / PSG よりこれだけ遅れる) */
+
+/* PCM の輪のバッファ。addr は DDR3 (16 バイト境界)、words 語 (= 2 × words サンプル)。
+ * 例: 1024 語 = 2048 サンプル = 16kHz で 128ms。htrk_play / htrk_attach より前に呼ぶ */
+void     htrk_hw_pcm_init(uint32_t addr, uint32_t words);
+void     htrk_hw_pcm_lead(uint32_t ms);
+uint32_t htrk_hw_pcm_underruns(void);
+
+#endif

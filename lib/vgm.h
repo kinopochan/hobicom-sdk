@@ -6,6 +6,23 @@
  * 使い方: vgm_start_mem() で始め、1ms 割り込みのハンドラか待ちループから vgm_pump() を回す。
  * 終端ではループ点へ戻り続ける (ループ点が無ければ頭へ)。
  *
+ * **PCM:** YM2612 の DAC を DAC ストリーム制御 (VGM 1.60 の 0x90-0x95) で鳴らす物は、PCM プレイヤで鳴らす
+ * (ほびこんトラッカーが PCM 入りで書き出す VGM)。**トラッカーの曲をそのまま鳴らすための物で、ゲームの BGM には
+ * 向かない:** 大きい (16kHz で 1 秒 16KB)、PCM プレイヤを占有する、効果音などで PCM プレイヤを横取りすると
+ * 曲の PCM はループで頭に戻るまで鳴らない (鳴らし始めの指示は曲の頭に 1 回だけ)。ゲームで BGM と効果音の両方に
+ * PCM を使うなら htrk (docs/htrk.md) で、効果音は曲の空いている PCM トラックで鳴らす。
+ *   (案、まだ作っていない: vgm_pcm_resume()。横取りのあとに呼ぶと、最後の 0x93 の位置 + その後の経過時間
+ *    (played_samples の差 × レート / 44100) の所から PCM を鳴らし直す。0x93 のときの位置・長さ・ループ・
+ *    played_samples を覚えておけば作れる。横取りの間 BGM の PCM が途切れるのは変わらない。2026-12-07 ユーザーと話した)扱うのは: データブロック (0x67) の型 0x00 の最初の 1 つ、
+ * YM2612 の DAC (レジスタ 0x2A) に結ばれたストリーム 1 本、1 バイトずつ進む物、レート 8000 / 16000 Hz、
+ * 8bit unsigned (0x80 = 無音)。それ以外 (ほかのレート、逆再生、0x80-0x8F の DAC 直書きなど) は鳴らさずに読み飛ばす。
+ *   - データは写さず、buf の中を PCM プレイヤが直接読む。buf は DDR3 (0x2000_0000-) に置くこと
+ *   - 4 バイト境界でない所から鳴らすときは、頭の 0-3 サンプルを飛ばす (0.25ms 未満)
+ *   - **PCM プレイヤは 1 本だけ。** こういう VGM を鳴らしている間、ゲーム側で AUD_PCTL などを触ると取り合いになる。
+ *     vgm_stop() / vgm_start_mem() / 曲の終わり (ループで戻る所) で AUD_PCTL = 0 にする。
+ *     PCM を鳴らしていない VGM (ふつうの OPLL / PSG の曲) は AUD_* の PCM のレジスタに触らない
+ *   - vgm_start_mem() は CPUINFO_CACHE_FLUSH を 1 回呼ぶ (ライトバックで buf を書いた場合のため)
+ *
  * 元は betty の src/vgm.c (hobicom-os の vgmplay.c のポンプ型への作り替え、実機で鳴っている)。
  * コマンドの解釈・時間の進め方・シャドウは betty 版と同じ。ファイル読み・展開・HAL を外した。
  */
@@ -48,6 +65,9 @@ typedef struct {
     uint32_t loops;           /* 終端に達した回数 */
     int      active;
 } VgmStatus;
+
+/* 鳴らしている VGM が PCM (DAC ストリームのデータ) を持っていれば 1。その間は PCM プレイヤに触らないこと */
+int vgm_uses_pcm(void);
 
 const volatile VgmShadow *vgm_shadow(void);
 void vgm_status(VgmStatus *out);

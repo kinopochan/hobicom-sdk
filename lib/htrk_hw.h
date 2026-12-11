@@ -10,6 +10,11 @@
  * 例: 1024 語 = 2048 サンプル = 16kHz で 128ms。htrk_play / htrk_attach より前に呼ぶ */
 void     htrk_hw_pcm_init(uint32_t addr, uint32_t words);
 void     htrk_hw_pcm_lead(uint32_t ms);
+/* PCM プレイヤを手放す / 取り戻す。ほかの物 (lib/vgm.c の PCM 入りの VGM、自分の効果音など) に PCM プレイヤを
+ * 使わせる前に release、使い終わったら reclaim。release の間も PC トラックは進む (聞こえないだけ)。
+ * release を呼ばずに使われた (AUD_PCTL / PSTA を書かれた) ときも、reclaim で張り直せば戻る */
+void     htrk_hw_pcm_release(void);
+void     htrk_hw_pcm_reclaim(void);
 uint32_t htrk_hw_pcm_underruns(void);
 
 #endif

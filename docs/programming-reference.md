@@ -701,7 +701,7 @@ __asm__ (
 | `font.c` / `font.h` | 文字をソフトで描く (§5.2) |
 | `tga.c` / `tga.h` | TGA (16bpp、RLE) を RGB565 に: `tga_info`、`tga_decode(src, len, dst, stride, keycol)` |
 | `lze.c` / `lze.h` | LZE の展開 (`"LZE\x1a"` で始まるもの): `lze_is_wrapped`、`lze_decode` |
-| `inflate.c` / `inflate.h` | gzip の展開: `gzip_is`、`gzip_decode` |
+| `inflate.c` / `inflate.h` | gzip の展開: `gzip_is`、`gzip_decode` (スタック約 7KB)、`gzip_decode_work` (表は呼ぶ側の `InflateWork`、スタック 1KB 未満。CPU1 以降から) |
 | `vgm.c` / `vgm_file.c` / `vgm.h` | VGM (YM2413 + SN76489、YM2612 の DAC ストリームは PCM で) の再生: `vgm_load`、`vgm_start_mem`、`vgm_pump`、`vgm_stop` |
 | `hbv.c` / `hbv_play.c` / `hbv.h` | HBV (ほびこんの動画) の再生 (`docs/hbv-format.md`) |
 | `htrk.c` / `htrk_file.c` / `htrk_hw.c` / `htrk.h` ほか | ほびこんトラッカーの曲 (.HBT) の再生 (OPLL + PSG + PCM): `htrk_load_mem`、`htrk_play`、`htrk_tick_ms`、`htrk_stop`。`docs/htrk.md` |

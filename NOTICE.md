@@ -13,8 +13,9 @@
 
 ## gzip の展開 (`lib/inflate.c` / `lib/inflate.h`)
 
-- 自前の実装 (betty `9ceabe3`、2026-10-18)。zlib 付属の puff.c (Mark Adler) と同じ
-  「1 ビットずつ符号を辿る」素直な方式で書いたもので、puff.c のコードは含まない。
+- 自前の実装。2026-12-12 から hobicom-os-ukagaka の `src/nar/inflate.c` (`a08f83a` / `f0502a2`) を元にした物
+  (zlib の inflate_fast と同じ「先頭 9 ビットの表で引く」考え方で書いたもので、zlib のコードは含まない)。
+  それまでは betty `9ceabe3` (2026-10-18) の、puff.c (Mark Adler) と同じ方式の自前の実装だった。
 - 形式は RFC 1951 (deflate) / RFC 1952 (gzip)
 
 ## FatFs (`firmware/fatfs/`)

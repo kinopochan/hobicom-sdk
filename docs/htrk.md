@@ -69,7 +69,12 @@ htrk_stop();
 
 * **ハードの PCM プレイヤを 1 本占有する** (DDR3 の輪のバッファをループで鳴らし、1ms ごとに再生位置の 16ms 先まで
   CPU で混ぜて書く)。`htrk_hw_pcm_init` を呼ばなければ PCM プレイヤには触らない (PC トラックは鳴らない)
+* **ほかの物に PCM プレイヤを使わせるとき:** 使わせる前に `htrk_hw_pcm_release()`、終わったら `htrk_hw_pcm_reclaim()`
+  (輪を張り直す)。release の間も PC トラックは進む (聞こえないだけ)。release を呼ばずに使われたときも reclaim で戻る。
+  例: `lib/vgm.c` で PCM 入りの VGM を鳴らしたあと htrk の曲に戻るとき
 * PC トラックの音は OPLL / PSG より 16ms 遅れる (`htrk_hw_pcm_lead(ms)` で変えられる。短くすると途切れやすい)
+* 強さ: 1 本の最大 = 127 × 15 × 強さ。既定 4 (16bit の約 1/4)。`htrk_pcm_set_gain(0-16)` で変えられる。
+  曲の中の FM / PSG との釣り合いは PCM の楽器の音量で
 * 混ぜる仕事: 鳴っている PC トラックごとに 1 サンプル 1 回の掛け算と足し算 (補間なし)
 * サンプルは符号付き 8bit。レートは曲ごとに 16kHz / 8kHz
 * **ゲームの効果音を PCM で鳴らすなら、PCM プレイヤを直接触らずに PC トラックで鳴らす:**
@@ -97,6 +102,7 @@ htrk_stop();
 | `htrk_load_mem(s, buf, len, &lb)` / `htrk_save_mem(s, out, cap)` | `.HBT` を読む / 書く (`out = NULL` で大きさだけ) |
 | `htrk_vgm(s, out, cap, max_sec, flags, &info)` | 曲を VGM に (下) |
 | `htrk_hw_pcm_init(addr, words)` / `htrk_hw_pcm_lead(ms)` / `htrk_hw_pcm_underruns()` | PCM の輪のバッファ / 先へ書く長さ / 追いつかれた回数 |
+| `htrk_hw_pcm_release()` / `htrk_hw_pcm_reclaim()` | PCM プレイヤを手放す / 取り戻す (上の「PCM」) |
 | `htrk_tick()` / `htrk_pcm_mix()` / `htrk_capture()` / `htrk_pcm_render()` | PC で回すとき・VGM の書き出し用 (`htrk.h` のコメント) |
 
 ## 曲の中身
@@ -198,6 +204,8 @@ GD3 タグに曲名。**書いている間、実機の音は止まる。**
 * `flags` に `HTRK_VGM_PCM`: PC トラックを 1 本に混ぜた波形 (8bit unsigned、曲の PCM のレート) を YM2612 の DAC の
   データブロックに入れ、DAC ストリーム制御 (0x90-0x94) で鳴らす (VGM 1.60)。**大きい** (16kHz で 1 秒 16KB) ので
   ゲームには勧めない。トラッカーの曲をそのまま鳴らすため。付けなければ OPLL + PSG だけ (版 1.51)
+* SDK の `lib/vgm.c` は PCM 入りの VGM も鳴らす (データブロックを PCM プレイヤがその場で読む。PCM プレイヤを 1 本使う。
+  htrk と行き来するときは上の release / reclaim)。PCM の無い VGM では PCM プレイヤに触らない
 
 | 位置 | コマンド | |
 |---|---|---|

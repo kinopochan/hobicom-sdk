@@ -327,7 +327,11 @@ static void out_pcm(Chan *c)
     if (v->active) v->step = pcm_step(v->smp, out_pitch(c));
 }
 
-#define PCM_GAIN 8                  /* 1 本の最大 = 127 × 15 × 8 = 15240 */
+/* 混ぜる強さ。1 本の最大 = 127 × 15 × 強さ (既定 4 で 7620 = 16bit の約 1/4)。
+ * 実機で FM / PSG と並べて聞くと 8 (約 1/2) では PCM が目立ったので 4 に (2026-12-07) */
+static volatile uint8_t g_pcm_gain = HTRK_PCM_GAIN_DEFAULT;
+
+void htrk_pcm_set_gain(unsigned g) { g_pcm_gain = (uint8_t)(g > 16u ? 16u : g); }
 
 static void pcm_mix(int16_t *out, int n);
 
@@ -373,7 +377,7 @@ static void pcm_mix(int16_t *out, int n)
             v->frac = frac;
         }
         for (int i = 0; i < m; i++) {
-            int32_t x = any ? acc[i] * PCM_GAIN : 0;
+            int32_t x = any ? acc[i] * (int32_t)g_pcm_gain : 0;
             out[i] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
         }
         out += m;

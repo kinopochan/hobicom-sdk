@@ -18,7 +18,8 @@ static uint32_t g_words;               /* 輪の語数 (1 語 = 2 サンプル) 
 static uint32_t g_wpos;                /* 次に書く語 */
 static uint32_t g_lead_ms = HTRK_HW_LEAD_MS;
 static uint32_t g_lead;                /* 先へ書いておく語数 */
-static uint32_t g_rate;
+static volatile uint32_t g_rate;       /* 0 = 張っていない (割り込みは書かない) */
+static uint8_t  g_released;            /* htrk_hw_pcm_release のあと: 張り直さない */
 static uint32_t g_under;               /* 書くのが遅れて追いつかれた回数 */
 
 void htrk_hw_pcm_init(uint32_t addr, uint32_t words)
@@ -36,10 +37,10 @@ void htrk_hw_pcm_lead(uint32_t ms)
 
 uint32_t htrk_hw_pcm_underruns(void) { return g_under; }
 
-void htrk_out_pcm_rate(uint32_t rate)
+/* 輪を張る。割り込みに書かれないよう g_rate = 0 にしてから、終わりで立てる */
+static void ring_setup(uint32_t rate)
 {
-    if (!g_ring || rate == g_rate) return;
-    g_rate = rate;
+    g_rate = 0;
     AUD_PCTL = 0;                                         /* 止めてから張り直す */
     for (uint32_t i = 0; i < g_words; i++) g_ring[i] = 0;
     uint32_t start = ((uint32_t)g_ring - 0x20000000u) >> 2;
@@ -50,6 +51,26 @@ void htrk_out_pcm_rate(uint32_t rate)
     if (g_lead > g_words / 2u) g_lead = g_words / 2u;
     g_wpos = g_lead;
     AUD_PCTL = 0x1u | 0x2u | (rate >= 16000u ? 0x4u : 0u) | 0x8u;   /* 再生・ループ・レート・16bit */
+    g_rate = rate;
+}
+
+void htrk_out_pcm_rate(uint32_t rate)
+{
+    if (!g_ring || g_released || rate == g_rate) return;
+    ring_setup(rate);
+}
+
+void htrk_hw_pcm_release(void)
+{
+    g_released = 1;
+    g_rate = 0;                                           /* 以後書かない。PCM プレイヤ (AUD_PCTL) には触らない */
+}
+
+void htrk_hw_pcm_reclaim(void)
+{
+    if (!g_ring) return;
+    g_released = 0;
+    ring_setup(htrk_pcm_rate());                          /* 輪を 0 で埋めて張り直す。鳴っている声はそのまま続く */
 }
 
 void htrk_out_pcm_ms(void)

@@ -185,7 +185,7 @@ HOBICOM_CXX=full ./build.sh prog prog.cpp lib/newlib_min.c
 - `lib/` -- 形式のライブラリ。lze / inflate / tga はハードに依存しない (PC 版でも同じソース)。vgm は実機用の直叩き
   - `lze.c` / `lze.h` -- LZE の展開。`lze_decode()`、`"LZE\x1a"` の判定 `lze_is_wrapped()`。
     辞書 16KB は .bss (SH2 で .text 約 0.5KB)。**LZE には検査が無いので、壊れたデータも「成功」で返る**
-  - `inflate.c` / `inflate.h` -- gzip (deflate) の展開。`gzip_decode()`、判定 `gzip_is()`。
+  - `inflate.c` / `inflate.h` -- gzip (deflate) の展開。`gzip_decode()` (CPU1 以降からは表を外に置く `gzip_decode_work()`)、判定 `gzip_is()`。
     書き先がそのまま参照窓、ハフマン表はスタック (約 1.5KB)。CRC32 は見ず、末尾の ISIZE と長さを照合
     (SH2 で .text 約 2KB)
   - `tga.c` / `tga.h` -- TGA (16bpp ARGB1555、type 2 / 10) を RGB565 へ。`tga_info()` / `tga_decode()`

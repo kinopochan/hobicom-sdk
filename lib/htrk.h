@@ -137,6 +137,10 @@ void htrk_capture(void (*opll)(uint8_t reg, uint8_t data), void (*psg)(uint8_t b
  * 実機では htrk_hw.c が 1ms ごとに呼んで輪のバッファへ書く。PC の試験からも呼べる */
 void     htrk_pcm_mix(int16_t *out, int n);
 uint32_t htrk_pcm_rate(void);              /* つないでいる曲の PCM のレート (8000 / 16000) */
+/* PCM を混ぜる強さ 0-16 (既定 HTRK_PCM_GAIN_DEFAULT)。1 本の最大 = 127 × 15 × 強さ。FM / PSG との釣り合い用。
+ * 曲の中の釣り合いは PCM の楽器の音量で */
+#define HTRK_PCM_GAIN_DEFAULT 4
+void     htrk_pcm_set_gain(unsigned g);
 /* 横取り (htrk_capture) の間だけ: 呼び出し側が htrk_tick で進めている曲の PCM を混ぜる (VGM の書き出し用)。
  * 横取りしていなければ 0 を埋める */
 void     htrk_pcm_render(int16_t *out, int n);

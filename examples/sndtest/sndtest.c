@@ -113,7 +113,8 @@ static void stop_all(void)
 {
     vgm_stop();
     htrk_stop();
-    AUD_PCTL = 0;                     /* htrk の輪も止める (htrk_stop は PCM プレイヤを止めない) */
+    htrk_hw_pcm_release();            /* PCM プレイヤを VGM や B に使わせる。HBT を鳴らすときに reclaim */
+    AUD_PCTL = 0;                     /* htrk の輪も止める (htrk_stop も release も PCM プレイヤを止めない) */
     g_mode = NONE;
 }
 
@@ -138,8 +139,7 @@ static const char *play_hbt(const char *path)
     if (e == HTRK_E_VERSION) return "NEWER FILE VERSION";
     if (e == HTRK_E_SPACE) return "TOO BIG";
     if (e) return "BROKEN FILE";
-    /* VGM が PCM プレイヤを使ったあとでも輪を張り直させる (htrk_hw はレートが変わったときだけ張る) */
-    htrk_hw_pcm_init(PCMRING, 1024);
+    htrk_hw_pcm_reclaim();            /* VGM や B が PCM プレイヤを使ったあとでも輪を張り直す */
     if (!htrk_play(&g_song, 0, 0)) return "CANNOT PLAY";
     g_mode = HBT;
     return 0;
@@ -167,6 +167,7 @@ int main(void)
     iocs_cls();
     htrk_init();
     irq_init();
+    htrk_hw_pcm_init(PCMRING, 1024);  /* htrk の PCM の輪 (htrk_play より前に) */
 
     do {
         got = iocs_fs_list("/", ofs, tmp, 16);

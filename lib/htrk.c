@@ -120,6 +120,17 @@ typedef struct {
 static Voice    g_voice[8];
 static uint32_t g_pcm_rate = 16000u;
 
+/* 効果音の声 (htrk_sfx_play)。曲の声とは別で、silence_all (曲の差し替え・止める) では止めない。
+ * 割り込み (htrk_pcm_mix) が読む。書くのは g_lock を立てた間だけ */
+typedef struct {
+    Voice      v;
+    HtrkSample smp;         /* 渡されたデータ (c4rate = そのレート) */
+    uint8_t    gen;         /* ハンドルの世代 (止めたあとの古いハンドルを見分ける) */
+    uint32_t   seq;         /* 鳴らし始めた順 (空きがないとき古い物を止める) */
+} Sfx;
+static Sfx      g_sfx[HTRK_SFX_VOICES];
+static uint32_t g_sfx_seq;
+
 static const HtrkIns s_def_opll = { HTRK_INS_OPLL, 15, 1, 0, {0}, 0, {0} };
 static const HtrkIns s_def_psg  = { HTRK_INS_PSG, 15, 0, 0, {0}, 0x10, {0} };
 
@@ -333,22 +344,52 @@ static volatile uint8_t g_pcm_gain = HTRK_PCM_GAIN_DEFAULT;
 
 void htrk_pcm_set_gain(unsigned g) { g_pcm_gain = (uint8_t)(g > 16u ? 16u : g); }
 
-static void pcm_mix(int16_t *out, int n);
+/* 効果音の声の強さ。HTRK_SFX_GAIN_PCM = 曲の PC トラックと同じ (g_pcm_gain) */
+static volatile uint8_t g_sfx_gain = HTRK_SFX_GAIN_PCM;
+
+void htrk_sfx_set_gain(unsigned g) { g_sfx_gain = (uint8_t)(g == HTRK_SFX_GAIN_PCM ? g : g > 16u ? 16u : g); }
+
+static void pcm_mix(int16_t *out, int n, int sfx);
 
 void htrk_pcm_mix(int16_t *out, int n)
 {
     if (g_cap) { for (int i = 0; i < n; i++) out[i] = 0; return; }   /* 横取りの間、割り込み側は無音 */
-    pcm_mix(out, n);
+    pcm_mix(out, n, 1);
 }
 
 void htrk_pcm_render(int16_t *out, int n)
 {
-    if (g_cap) pcm_mix(out, n); else for (int i = 0; i < n; i++) out[i] = 0;
+    if (g_cap) pcm_mix(out, n, 0); else for (int i = 0; i < n; i++) out[i] = 0;
 }
 
-static void pcm_mix(int16_t *out, int n)
+/* 声 1 本を acc[0..m) に足す。鳴り終われば active を落とす */
+static void mix_voice(Voice *v, int32_t *acc, int m, int32_t gain)
+{
+    const HtrkSample *sm = v->smp;
+    const int8_t *d = sm->data;
+    uint32_t pos = v->pos, frac = v->frac, si = v->step >> 16, sf = v->step & 0xFFFFu;
+    uint32_t ll = sm->loop_len, end = ll ? sm->loop_start + ll : sm->len;
+    if (end > sm->len) end = sm->len;
+    int32_t vol = v->vol * gain;               /* 1 本の最大 127 × 15 × 16 = 30480。12 本足しても int32 に収まる */
+    for (int i = 0; i < m; i++) {
+        acc[i] += (int32_t)d[pos] * vol;
+        frac += sf;
+        pos += si + (frac >> 16);
+        frac &= 0xFFFFu;
+        if (pos >= end) {
+            if (ll && ll <= end) { do pos -= ll; while (pos >= end); }
+            else { v->active = 0; break; }
+        }
+    }
+    v->pos = pos;
+    v->frac = frac;
+}
+
+/* sfx: 効果音も混ぜる (割り込み側)。VGM の書き出し (htrk_pcm_render) は曲の声だけ */
+static void pcm_mix(int16_t *out, int n, int sfx)
 {
     int32_t acc[64];
+    int32_t gain = g_pcm_gain, sgain = g_sfx_gain == HTRK_SFX_GAIN_PCM ? gain : g_sfx_gain;
     while (n > 0) {
         int m = n > 64 ? 64 : n;
         int any = 0;
@@ -356,28 +397,17 @@ static void pcm_mix(int16_t *out, int n)
         for (int k = 0; k < 8; k++) {
             Voice *v = &g_voice[k];
             if (!v->active || !v->vol) continue;
-            const HtrkSample *sm = v->smp;
-            const int8_t *d = sm->data;
-            uint32_t pos = v->pos, frac = v->frac, si = v->step >> 16, sf = v->step & 0xFFFFu;
-            uint32_t ll = sm->loop_len, end = ll ? sm->loop_start + ll : sm->len;
-            if (end > sm->len) end = sm->len;
-            int32_t vol = v->vol;
             any = 1;
-            for (int i = 0; i < m; i++) {
-                acc[i] += (int32_t)d[pos] * vol;
-                frac += sf;
-                pos += si + (frac >> 16);
-                frac &= 0xFFFFu;
-                if (pos >= end) {
-                    if (ll && ll <= end) { do pos -= ll; while (pos >= end); }
-                    else { v->active = 0; break; }
-                }
-            }
-            v->pos = pos;
-            v->frac = frac;
+            mix_voice(v, acc, m, gain);
+        }
+        for (int k = 0; sfx && k < HTRK_SFX_VOICES; k++) {
+            Voice *v = &g_sfx[k].v;
+            if (!v->active || !v->vol) continue;
+            any = 1;
+            mix_voice(v, acc, m, sgain);
         }
         for (int i = 0; i < m; i++) {
-            int32_t x = any ? acc[i] * (int32_t)g_pcm_gain : 0;
+            int32_t x = any ? acc[i] : 0;
             out[i] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
         }
         out += m;
@@ -386,6 +416,76 @@ static void pcm_mix(int16_t *out, int n)
 }
 
 uint32_t htrk_pcm_rate(void) { return g_pcm_rate; }
+
+/* ---- 効果音 ---- */
+
+static uint32_t sfx_step(uint32_t rate)
+{
+    uint64_t st = ((uint64_t)rate << 16) / g_pcm_rate;
+    return st > 0x00FFFFFFu ? 0x00FFFFFFu : st ? (uint32_t)st : 1u;
+}
+
+static int sfx_handle(int k) { return (int)g_sfx[k].gen * HTRK_SFX_VOICES + k; }
+
+/* ハンドル → 声の番号 (古い・おかしいハンドルは -1) */
+static int sfx_index(int h)
+{
+    if (h < 0) return -1;
+    int k = h % HTRK_SFX_VOICES;
+    return g_sfx[k].gen == (uint8_t)(h / HTRK_SFX_VOICES) ? k : -1;
+}
+
+int htrk_sfx_play(const int8_t *data, uint32_t len, uint32_t rate, uint8_t vol, int loop)
+{
+    if (!data || !len || !rate || rate > 1000000u) return -1;
+    int k, best = -1;
+    for (k = 0; k < HTRK_SFX_VOICES; k++) if (!g_sfx[k].v.active) break;
+    if (k == HTRK_SFX_VOICES) {                    /* 空きがない: ループしない物のうち一番古い物を止める */
+        for (int i = 0; i < HTRK_SFX_VOICES; i++)
+            if (!g_sfx[i].smp.loop_len && (best < 0 || g_sfx[i].seq - g_sfx[best].seq > 0x80000000u)) best = i;
+        if (best < 0) return -1;
+        k = best;
+    }
+    g_lock = 1;
+    Sfx *x = &g_sfx[k];
+    x->v.active = 0;
+    x->smp.data = data;
+    x->smp.len = len;
+    x->smp.loop_start = 0;
+    x->smp.loop_len = loop ? len : 0;
+    x->smp.c4rate = rate;
+    x->gen = (uint8_t)((x->gen + 1u) & 0x7Fu);     /* ハンドルを正の int に収める */
+    x->seq = ++g_sfx_seq;
+    x->v.smp = &x->smp;
+    x->v.pos = 0;
+    x->v.frac = 0;
+    x->v.step = sfx_step(rate);
+    x->v.vol = (uint8_t)(vol > 15u ? 15u : vol);
+    x->v.active = 1;
+    if (!g_cap) htrk_out_pcm_rate(g_pcm_rate);     /* 曲をつないでいなくても輪を張る (張ってあれば何もしない) */
+    g_lock = 0;
+    return sfx_handle(k);
+}
+
+void htrk_sfx_stop(int h)
+{
+    g_lock = 1;
+    if (h < 0) { for (int k = 0; k < HTRK_SFX_VOICES; k++) g_sfx[k].v.active = 0; }
+    else { int k = sfx_index(h); if (k >= 0) g_sfx[k].v.active = 0; }
+    g_lock = 0;
+}
+
+int htrk_sfx_busy(int h)
+{
+    int k = sfx_index(h);
+    return k >= 0 && g_sfx[k].v.active;
+}
+
+void htrk_sfx_volume(int h, uint8_t vol)
+{
+    int k = sfx_index(h);
+    if (k >= 0) g_sfx[k].v.vol = (uint8_t)(vol > 15u ? 15u : vol);
+}
 
 /* ---- 行とティック ---- */
 
@@ -616,6 +716,8 @@ static void setup(const HtrkSong *s)
     g_speed = s->speed ? s->speed : 6;
     g_bpm = s->bpm >= 32 ? s->bpm : 125;
     g_pcm_rate = (s->flags & HTRK_F_PCM8K) ? 8000u : 16000u;
+    for (int k = 0; k < HTRK_SFX_VOICES; k++)      /* レートが変わっても効果音の高さはそのまま */
+        if (g_sfx[k].v.active) g_sfx[k].v.step = sfx_step(g_sfx[k].smp.c4rate);
     if (!g_cap) htrk_out_pcm_rate(g_pcm_rate);
 }
 

@@ -200,8 +200,10 @@ HOBICOM_CXX=full ./build.sh prog prog.cpp lib/newlib_min.c
     (`iocs.h` と lze / inflate を使う)
   - `htrk.c` / `htrk.h` ほか -- ほびこんトラッカー (Protracker 方式の作曲ソフト) の曲 (.HBT) の再生ルーチン。OPLL + PSG +
     PCM (CPU で 8 本まで混ぜる) を 1ms 割り込みの `htrk_tick_ms()` から鳴らす。`htrk_file.c` が .HBT を読む / 書く、
-    `htrk_hw.c` が音源への書き込みと PCM の輪のバッファ、`htrk_vgm.c` が曲を VGM にする (要る人だけ)。
-    `htrk.c` / `htrk_file.c` / `htrk_vgm.c` はハードに依存しない (`-DHTRK_HOST`)。詳しくは `docs/htrk.md`。
+    `htrk_hw.c` が音源への書き込みと PCM の輪のバッファ、`htrk_vgm.c` が曲を VGM にする (要る人だけ。`htrk_hcode.c` も要る)。
+    ゲームの効果音 (符号付き 8bit のサンプル) も `htrk_sfx_play()` で曲の PCM に混ぜて鳴らせる (曲が無くても鳴る)。
+    `htrk_hcode.c` は曲名のほびこんコード ⇄ Unicode。
+    `htrk.c` / `htrk_file.c` / `htrk_vgm.c` / `htrk_hcode.c` はハードに依存しない (`-DHTRK_HOST`)。詳しくは `docs/htrk.md`。
     **元はトラッカー側** (試験を持っている)。直したらトラッカーの inbox に知らせる
   - `kbd.c` / `kbd.h` -- キー入力の共通部品。`kbd_poll()` で押したキーを文字 (ほびこんコード) か `KEY_*` で返す。
     GETKEYEV (古い ROM なら GETKEY の差分)、英語配列、F12 でかな (英 → カナ → かな)、F11 でローマ字 ⇔

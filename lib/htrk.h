@@ -145,6 +145,23 @@ void     htrk_pcm_set_gain(unsigned g);
  * 横取りしていなければ 0 を埋める */
 void     htrk_pcm_render(int16_t *out, int n);
 
+/* 効果音: 外から渡したサンプル (符号付き 8bit、rate Hz) を PCM で鳴らす。曲の PC トラックとは別の声
+ * (HTRK_SFX_VOICES 本) で、曲が無くても・曲の PC トラックが 0 本でも鳴る。OPLL / PSG には触らない。
+ * htrk_play / htrk_stop / htrk_attach では切れない (曲の PCM のレートが変われば輪の張り直しで一瞬途切れる)。
+ * 強さは既定で曲の PC トラックと同じ (htrk_pcm_set_gain)、htrk_sfx_set_gain で別にできる。
+ * データは鳴っている間そのまま置いておく。
+ * 戻りはハンドル (0 以上、失敗 -1)。空きがなければループしない物のうち一番古い物を止めて使う。
+ * 止まった声のハンドルは無効になる (stop / busy / volume に渡しても何もしない・0) */
+#define HTRK_SFX_VOICES 4
+int  htrk_sfx_play(const int8_t *data, uint32_t len, uint32_t rate, uint8_t vol /* 0-15 */, int loop);
+void htrk_sfx_stop(int h);                  /* h < 0 で全部 */
+int  htrk_sfx_busy(int h);                  /* まだ鳴っているか */
+void htrk_sfx_volume(int h, uint8_t vol);   /* 鳴っている間に音量を変える (0-15) */
+/* 効果音の声だけの強さ 0-16 (1 本の最大 = 127 × 15 × 強さ)。HTRK_SFX_GAIN_PCM (既定) で曲の PC トラックと同じ。
+ * 曲の PCM と重なって 16bit を超えた分は飽和する */
+#define HTRK_SFX_GAIN_PCM 0xFFu
+void htrk_sfx_set_gain(unsigned g);
+
 /* 音源への書き込み (どこかで定義する。実機は htrk_hw.c) */
 void htrk_out_opll(uint8_t reg, uint8_t data);
 void htrk_out_psg(uint8_t b1, uint8_t b2);   /* SN76489 へ 2 バイト (1 バイトの命令は同じ物を 2 回) */

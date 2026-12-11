@@ -5,6 +5,7 @@
  * 曲は 2 回回す。1 回目は書かずに、ループの戻り先と長さを決める。2 回目に書く。
  */
 #include "htrk_vgm.h"
+#include "htrk_hcode.h"
 
 #define HDR 0x80u                         /* VGM 1.51 / 1.60 のヘッダ */
 
@@ -21,9 +22,15 @@ static void put32(uint32_t at, uint32_t v)
     g_out[at + 2] = (uint8_t)(v >> 16); g_out[at + 3] = (uint8_t)(v >> 24);
 }
 
-static void cap_opll(uint8_t reg, uint8_t data) { b8(0x51); b8(reg); b8(data); g_nopll++; }
+/* 1 なら音源への書き込みを VGM に入れない。ループする曲の終わりで横取りを外すとき (htrk_capture(0, 0) が
+ * 全部の音を消す: リズムモードを切る 0x0E = 0 など) に立てる。入れるとループの中に入り、
+ * 2 周目からリズムが鳴らなくなる (リズムモードを入れる書き込みはループ点より前にある) */
+static uint8_t g_mute;
+
+static void cap_opll(uint8_t reg, uint8_t data) { if (g_mute) return; b8(0x51); b8(reg); b8(data); g_nopll++; }
 static void cap_psg(uint8_t b1, uint8_t b2)
 {
+    if (g_mute) return;
     b8(0x50); b8(b1);                     /* 1 バイトの命令は同じ物が 2 回来る。VGM には 1 回 */
     if (b2 != b1) { b8(0x50); b8(b2); }
     g_npsg++;
@@ -44,6 +51,14 @@ static void wait(uint32_t n)
 static void gd3_str(const char *s)        /* UTF-16LE、NUL 終わり */
 {
     if (s) for (; *s; s++) { b8((uint8_t)*s); b8(0); }
+    b8(0); b8(0);
+}
+
+static void gd3_hc(const char *s, int n)  /* ほびこんコード (曲名) を UTF-16LE に、NUL 終わり */
+{
+    uint16_t u[64];
+    int k = htrk_hc_to_utf16(s, n, u, 64);
+    for (int i = 0; i < k; i++) { b8((uint8_t)u[i]); b8((uint8_t)(u[i] >> 8)); }
     b8(0); b8(0);
 }
 
@@ -155,7 +170,9 @@ uint32_t htrk_vgm(const HtrkSong *s, uint8_t *out, uint32_t cap, uint32_t max_se
     }
     if (nloop) run(s, ~(uint64_t)0, 1, &tgt, &nloop, &samples, &loop_ofs, &loop_smp, &us_total);
     else       run(s, us_end, 1, &tgt, &nloop, &samples, &loop_ofs, &loop_smp, &us_total);
+    g_mute = loop_ofs != 0;                            /* ループするなら、終わりで音を消すのは入れない */
     htrk_capture(0, 0);
+    g_mute = 0;
     if (g_pcm_on) { b8(0x94); b8(0x00); }              /* 止める (データの終わりと同じ時) */
     b8(0x66);
     uint32_t pcm_bytes = g_pcm_on ? g_pcm_n : 0;
@@ -168,7 +185,10 @@ uint32_t htrk_vgm(const HtrkSong *s, uint8_t *out, uint32_t cap, uint32_t max_se
     uint32_t gd3_len_at = g_n;
     b32(0);
     uint32_t gd3_body = g_n;
-    gd3_str(s->name[0] ? s->name : "untitled"); gd3_str(0);   /* 曲名 (英 / 日) */
+    int jp = 0;                                               /* 曲名にかな・カナがあれば日本語の欄にも */
+    for (int i = 0; i < 32 && s->name[i]; i++) if ((uint8_t)s->name[i] >= 0x80) jp = 1;
+    if (s->name[0]) gd3_hc(s->name, 32); else gd3_str("untitled");   /* 曲名 (英 / 日) */
+    if (jp) gd3_hc(s->name, 32); else gd3_str(0);
     gd3_str(0); gd3_str(0);                                   /* ゲーム */
     gd3_str("hobicom"); gd3_str(0);                           /* 機種 */
     gd3_str(0); gd3_str(0);                                   /* 作者 */

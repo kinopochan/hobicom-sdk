@@ -20,6 +20,7 @@ static uint32_t g_lead_ms = HTRK_HW_LEAD_MS;
 static uint32_t g_lead;                /* 先へ書いておく語数 */
 static volatile uint32_t g_rate;       /* 0 = 張っていない (割り込みは書かない) */
 static uint8_t  g_released;            /* htrk_hw_pcm_release のあと: 張り直さない */
+static uint8_t  g_wanted;              /* 輪を張った (か release の間に張ろうとした)。0 なら reclaim は張らない */
 static uint32_t g_under;               /* 書くのが遅れて追いつかれた回数 */
 
 void htrk_hw_pcm_init(uint32_t addr, uint32_t words)
@@ -56,7 +57,9 @@ static void ring_setup(uint32_t rate)
 
 void htrk_out_pcm_rate(uint32_t rate)
 {
-    if (!g_ring || g_released || rate == g_rate) return;
+    if (!g_ring) return;
+    g_wanted = 1;
+    if (g_released || rate == g_rate) return;
     ring_setup(rate);
 }
 
@@ -70,6 +73,7 @@ void htrk_hw_pcm_reclaim(void)
 {
     if (!g_ring) return;
     g_released = 0;
+    if (!g_wanted) return;                                /* 一度も張っていない (VGM だけ使うなど): PCM プレイヤに触らない */
     ring_setup(htrk_pcm_rate());                          /* 輪を 0 で埋めて張り直す。鳴っている声はそのまま続く */
 }
 

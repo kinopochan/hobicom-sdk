@@ -704,7 +704,7 @@ __asm__ (
 | `inflate.c` / `inflate.h` | gzip の展開: `gzip_is`、`gzip_decode` (スタック約 7KB)、`gzip_decode_work` (表は呼ぶ側の `InflateWork`、スタック 1KB 未満。CPU1 以降から) |
 | `vgm.c` / `vgm_file.c` / `vgm.h` | VGM (YM2413 + SN76489、YM2612 の DAC ストリームは PCM で) の再生: `vgm_load`、`vgm_start_mem`、`vgm_pump`、`vgm_stop` |
 | `hbv.c` / `hbv_play.c` / `hbv.h` | HBV (ほびこんの動画) の再生 (`docs/hbv-format.md`) |
-| `htrk.c` / `htrk_file.c` / `htrk_hw.c` / `htrk.h` ほか | ほびこんトラッカーの曲 (.HBT) の再生 (OPLL + PSG + PCM): `htrk_load_mem`、`htrk_play`、`htrk_tick_ms`、`htrk_stop`。`docs/htrk.md` |
+| `htrk.c` / `htrk_file.c` / `htrk_hw.c` / `htrk.h` ほか | ほびこんトラッカーの曲 (.HBT) の再生 (OPLL + PSG + PCM): `htrk_load_mem`、`htrk_play`、`htrk_tick_ms`、`htrk_stop`。効果音 `htrk_sfx_play` / `htrk_sfx_stop`。`docs/htrk.md` |
 
 見本: `sdk/examples/` (`hello`、`fontdemo`、`textcon`、`hbvplay`、`hbtplay`、`sndtest`)。道具: `sdk/tools/` (`bdf2hfnt.py`、`hbv_encode.py`、`check_isa.sh`)。
 画像を RGB565 の生のデータにする道具 (`img2rgb565.py`) や、`.SYS` の後ろにデータを継ぐ道具 (`append_bin.py`) は

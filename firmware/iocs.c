@@ -393,8 +393,10 @@ static unsigned int impl_getmouse(void)
  * 落としたもの: "0:" HBFS RAMDISK、entry_hos_* の trust check、
  * fs_lock (IOCS は run-to-completion の単スレッド)。 */
 
-static FATFS        g_fs;
+static FATFS        g_fs;                 /* 既定の作業領域 (DDR3) */
+static FATFS       *g_fsp = &g_fs;         /* 使っている作業領域。IOCS_FS_WORK で変わる */
 static int          g_fs_mounted = 0;
+typedef char fs_work_fits[(sizeof(FATFS) <= IOCS_FS_WORK_BYTES) ? 1 : -1];
 
 static const unsigned char g_zero64[64] = { 0 };
 
@@ -427,7 +429,7 @@ static void str_copy(char *dst, const char *src, unsigned int cap)
 static int fs_mount(void)
 {
     if (g_fs_mounted) return 0;
-    if (f_mount(&g_fs, "", 1) != FR_OK) return -2;
+    if (f_mount(g_fsp, "", 1) != FR_OK) return -2;
     g_fs_mounted = 1;
     return 0;
 }
@@ -647,6 +649,19 @@ static unsigned int impl_fs_mount(unsigned int flags)
     return (fs_mount() < 0) ? (unsigned int)-2 : 0u;
 }
 
+/* ===== IOCS_FS_WORK: FatFs の作業領域 (FATFS) の置き場所 =====
+ * FATFS のセクタの窓 (512B) はディレクトリをなめるたびに 1 バイトずつ読まれる。
+ * DDR3 (ライトスルー) より CPU 専用メモリのほうが速いはず (実機の -wtest で比べる)。
+ * 移した先はマウントし直す (中身は写さない。ブートセクタを 1 回読み直すだけ)。 */
+static unsigned int impl_fs_work(void *buf)
+{
+    if ((unsigned int)buf & 3u) return (unsigned int)-5;
+    cache_invalidate_all();
+    g_fsp = buf ? (FATFS *)buf : &g_fs;
+    g_fs_mounted = 0;                      /* 次の FS コールで g_fsp を f_mount */
+    return 0u;
+}
+
 static unsigned int impl_fs_cache(void *buf, unsigned int nslots)
 {
     cache_invalidate_all();
@@ -724,6 +739,7 @@ const iocs_fn_t iocs_table[64] = {
     [IOCS_FS_MKDIR]    = (iocs_fn_t)impl_fs_mkdir,
     [IOCS_FS_MOUNT]    = (iocs_fn_t)impl_fs_mount,
     [IOCS_FS_CACHE]    = (iocs_fn_t)impl_fs_cache,
+    [IOCS_FS_WORK]     = (iocs_fn_t)impl_fs_work,
     [IOCS_SD_INFO]     = (iocs_fn_t)impl_sd_info,
 
     [IOCS_GETCPUID]    = (iocs_fn_t)impl_getcpuid,

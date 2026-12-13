@@ -126,6 +126,14 @@
                                 * 呼び出し側 RAM に登録。buf=NULL か nslots=0 で無効
                                 * (既定)。1 スロット = IOCS_FS_SLOT_BYTES バイト。
                                 * バッファ解放前に必ず iocs_fs_cache(NULL,0) を呼ぶ */
+#define IOCS_FS_WORK     0x1A  /* R4=buf → 0。FatFs の作業領域 (セクタの窓を含む FATFS、
+                                * IOCS_FS_WORK_BYTES バイト、4 バイト境界) を buf に移す。
+                                * buf=NULL で既定 (ROM の RAM = DDR3) に戻す。切り替えると
+                                * FIL キャッシュを捨て、次の FS コールでマウントし直す。
+                                * 速いメモリ (CPU 専用メモリ 0x0100_1000〜 など) に置く用。
+                                * FS コールは CPU0 だけ (SPI が CPU1 以降に見えない) なので
+                                * CPU 専用メモリでよい。バッファを手放す前 (ほかのプログラムに
+                                * 渡す前も) に必ず iocs_fs_work(NULL) を呼ぶ (2026-12-14) */
 #define IOCS_SD_INFO     0x1B  /* → R0 = [7:0] SPI 転送分周 (0=23MHz 1=11.5 2=7.7 5=3.85)
                                 *        [8] CCS (1=SDHC/SDXC) [9] FatFs マウント済み。
                                 * 分周は sd_init の速度探索で確定 (docs/sd-boot.md)。 */
@@ -149,6 +157,10 @@
  * 中身は {seq, FIL, パスキー}。sizeof(FIL) は FF_FS_TINY で ~48。
  * iocs.c の _Static_assert で sizeof を確認している。 */
 #define IOCS_FS_SLOT_BYTES  128u
+
+/* IOCS_FS_WORK に渡すバッファのバイト数。sizeof(FATFS) は FF_FS_TINY で 560。
+ * iocs.c の _Static_assert で sizeof を確認している。 */
+#define IOCS_FS_WORK_BYTES  576u
 
 /* iocs_file_info.attr のビット */
 #define IOCS_ATTR_DIR    0x01u
@@ -301,6 +313,11 @@ static inline int iocs_fs_mount(unsigned int flags)
  * バッファを解放する前に必ず iocs_fs_cache(0, 0) を呼ぶこと。 */
 static inline int iocs_fs_cache(void *buf, int nslots)
 { return (int)iocs_call2(IOCS_FS_CACHE, (unsigned int)buf, (unsigned int)nslots); }
+
+/* buf は IOCS_FS_WORK_BYTES バイト (4 バイト境界)。NULL で既定に戻す。
+ * バッファを手放す前に必ず iocs_fs_work(0) を呼ぶこと。古い ROM は IOCS_UNKNOWN を返す。 */
+static inline int iocs_fs_work(void *buf)
+{ return (int)iocs_call1(IOCS_FS_WORK, (unsigned int)buf); }
 
 /* atomic 末尾追記の offset sentinel */
 #define IOCS_FS_APPEND   0xFFFFFFFF

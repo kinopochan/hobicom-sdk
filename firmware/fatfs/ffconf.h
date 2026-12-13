@@ -263,7 +263,11 @@
 /  These options have no effect in read-only configuration (FF_FS_READONLY = 1). */
 
 
-#define FF_FS_NOFSINFO	0
+#define FF_FS_NOFSINFO	3
+/* ほびこん (2026-12-13): 0 → 3。R0.15a は FSINFO の末尾の署名を 498 バイト目で調べる
+/  (FSI_TrailSig) ので、規格どおり 508 バイト目に置く普通のツールで作ったカードでは
+/  もともと FSINFO を読まず、書きもしなかった。3 にしても動きは同じで、読む部分のコード
+/  (76 バイト) が消える。 */
 /* If you need to know correct free space on the FAT32 volume, set bit 0 of this
 /  option, and f_getfree() at the first time after volume mount will force
 /  a full FAT scan. Bit 1 controls the use of last allocated cluster number.

@@ -10,7 +10,7 @@
 
 #define FF_FS_READONLY	0
 /* IOCS の FS コール (docs/iocs-fatfs.md) で書き込みが要るので
- * 0 に戻した。sdio.h に sd_write (CMD24)、diskio.c に disk_write を追加済み。
+ * 0 に戻した。sdio.h に sd_write_multi (CMD24 / CMD25)、diskio.c に disk_write を追加済み。
  * FF_USE_MKFS=0 のままなので GET_SECTOR_COUNT 等は不要。 */
 /* This option switches read-only configuration. (0:Read/Write or 1:Read-only)
 /  Read-only configuration removes writing API functions, f_write(), f_sync(),

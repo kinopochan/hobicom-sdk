@@ -366,22 +366,27 @@ static int sd_read_multi(unsigned int lba, unsigned char *buf, unsigned int coun
     return 0;
 }
 
-/* 1 セクタ (512 バイト) 書く。0 = 成功、負なら失敗した段
- *   -1  CMD24 が R1=0 を返さなかった
+/* busy 抜け待ち。0x00 = カードが書き込み中、それ以外 = 解放。0 = 成功、-3 = タイムアウト */
+static int sd_wait_busy(void)
+{
+    int i;
+    for (i = 0; i < 200000; i++) {
+        if (spi_xfer(0xFF) != 0x00) return 0;
+    }
+    return -3;
+}
+
+/* データブロックを 1 つ送る (token 0xFE = CMD24、0xFC = CMD25 の 1 ブロック)。0 = 成功
  *   -2  データ応答トークンが 0x05 (ACCEPTED) でなかった
  *   -3  busy 抜け待ちタイムアウト (カードがずっと 0x00)
- * CS は sd_init が assert したまま (sd_read と同じ前提)。
- * 参考: hobicom-os の sd.h の sd_write_block。 */
-static int sd_write(unsigned int lba, const unsigned char *buf)
+ * SPI モードは CMD25 でもブロックごとに応答トークンと busy が来る。 */
+static int sd_send_block(const unsigned char *buf, unsigned char token)
 {
     unsigned char r;
     int i;
-    unsigned int arg = sd_ccs ? lba : (lba << 9);
-
-    if (sd_cmd(24, arg, 0xFF) != 0x00) return -1;
 
     spi_xfer(0xFF);                  /* pre-token gap */
-    spi_xfer(0xFE);                  /* 単一ブロックの start token */
+    spi_xfer(token);
 
     /* 512 データ + ダミー CRC 2B を TX FIFO へ流し込む。RX は捨てるが、
      * 溜めるとエンジンがバックプレッシャで止まるので毎回 1 個引く。 */
@@ -396,15 +401,33 @@ static int sd_write(unsigned int lba, const unsigned char *buf)
 
     r = spi_xfer(0xFF);              /* データ応答トークン */
     if ((r & 0x1F) != 0x05) return -2;
+    return sd_wait_busy();
+}
 
-    /* busy 抜け待ち。0x00 = カードが書き込み中、それ以外 = 解放 */
-    for (i = 0; i < 200000; i++) {
-        if (spi_xfer(0xFF) != 0x00) break;
+/* count セクタ (512 バイトずつ) 書く。0 = 成功、負なら失敗した段
+ *   -1  CMD24 / CMD25 が R1=0 を返さなかった
+ *   -2 / -3  sd_send_block と同じ (CMD25 なら Stop Tran を送ってから返す)
+ * count == 1 は CMD24、2 以上は CMD25 (WRITE_MULTIPLE_BLOCK)。コマンドの往復が 1 回になり、
+ * カードもまとめて書ける。CS は sd_init が assert したまま (sd_read と同じ前提)。
+ * 参考: hobicom-os の sd.h の sd_write_block。 */
+static int sd_write_multi(unsigned int lba, const unsigned char *buf, unsigned int count)
+{
+    unsigned int arg = sd_ccs ? lba : (lba << 9);
+    int multi = count > 1u, r = 0;
+
+    if (sd_cmd(multi ? 25 : 24, arg, 0xFF) != 0x00) return -1;
+    while (count--) {
+        r = sd_send_block(buf, multi ? 0xFC : 0xFE);
+        if (r) break;
+        buf += 512;
     }
-    if (i >= 200000) return -3;
-
+    if (multi) {
+        spi_xfer(0xFD);              /* Stop Tran token */
+        spi_xfer(0xFF);              /* busy が出るまで 1 バイト */
+        if (sd_wait_busy() && !r) r = -3;
+    }
     spi_xfer(0xFF);                  /* 後ろに 8 クロック */
-    return 0;
+    return r;
 }
 
 /* リトルエンディアンの取り出し。**SH-2 はビッグエンディアン。**

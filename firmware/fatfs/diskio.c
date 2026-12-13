@@ -1,8 +1,8 @@
 /* diskio.c -- FatFs の低レベルディスクI/O。sdio.h (SPI SD) に繋ぐ。
  *
  * 名前(sd_read_block等)やデバッググローバルは sdio.h (sd_init/sd_read)
- * に合わせてある。読み書き両対応 (FF_FS_READONLY=0)。書き込みは sdio.h の sd_write (CMD24)。
- * CTRL_SYNC は sd_write が busy 解除まで待って戻るので no-op でよい。
+ * に合わせてある。読み書き両対応 (FF_FS_READONLY=0)。書き込みは sdio.h の sd_write_multi (1 セクタは CMD24、2 以上は CMD25)。
+ * CTRL_SYNC は sd_write_multi が busy 解除まで待って戻るので no-op でよい。
  */
 
 #include "ff.h"
@@ -37,14 +37,10 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count) {
 
 #if !FF_FS_READONLY
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count) {
-    UINT i;
     if (pdrv != 0) return RES_PARERR;
     if (sd_stat & STA_NOINIT) return RES_NOTRDY;
-    for (i = 0; i < count; i++) {
-        if (sd_write((unsigned int)(sector + i), buff + i * 512u) != 0)
-            return RES_ERROR;
-    }
-    return RES_OK;
+    /* count > 1 は CMD25 でまとめて (f_write がセクタ境界をまたぐ連続部分を直接渡す) */
+    return sd_write_multi((unsigned int)sector, buff, count) ? RES_ERROR : RES_OK;
 }
 #endif
 

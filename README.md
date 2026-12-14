@@ -191,6 +191,7 @@ HOBICOM_CXX=full ./build.sh prog prog.cpp lib/newlib_min.c
   - `tga.c` / `tga.h` -- TGA (16bpp ARGB1555、type 2 / 10) を RGB565 へ。`tga_info()` / `tga_decode()`
     (書き先の 1 行の画素数 stride を指定、透過は keycol へ)。ID 欄・カラーマップ・左下原点・α 0 ビット・
     行をまたぐ RLE も扱う。ファイルを読むのは呼び出し側 (LZE / gzip で包んだものは先に展開)
+    書き出しは `tga_header()` と、ARGB1555 の 1 行を RLE にする `tga_rle_row()` (`tests/tga_test.sh`)
   - `vgm.c` / `vgm.h` -- VGM プレイヤー (YM2413 + SN76489)。**メモリ上の生の VGM だけ**を `vgm_start_mem()` で
     受け取り (コピーしない)、1ms 割り込みか待ちループから `vgm_pump()` を回す。`hwmap.h` の
     `AUD_OPLL` / `AUD_PSG` / `TMR_MS` を直叩き。表示用のレジスタのシャドウ (`vgm_shadow()`) あり。

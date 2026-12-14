@@ -103,3 +103,37 @@ int tga_has_ext(const char *path)
     return e[0] == '.' &&
            (e[1] == 'T' || e[1] == 't') && (e[2] == 'G' || e[2] == 'g') && (e[3] == 'A' || e[3] == 'a');
 }
+
+/* ---- 書き出し ---- */
+
+void tga_header(uint8_t *dst, int w, int h, int rle)
+{
+    for (int i = 0; i < TGA_HEADER_SIZE; i++) dst[i] = 0;
+    dst[TGA_TYPE] = rle ? 10 : 2;
+    dst[TGA_W] = (uint8_t)w; dst[TGA_W + 1] = (uint8_t)(w >> 8);
+    dst[TGA_H] = (uint8_t)h; dst[TGA_H + 1] = (uint8_t)(h >> 8);
+    dst[TGA_BPP] = 16;
+    dst[TGA_DESC] = 0x21;                       /* 左上が原点、α 1 ビット */
+}
+
+long tga_rle_row(const uint16_t *src, int n, uint8_t *dst)
+{
+    uint8_t *o = dst;
+    int i = 0;
+    while (i < n) {
+        int run = 1;
+        while (i + run < n && run < 128 && src[i + run] == src[i]) run++;
+        if (run >= 2) {                         /* 繰り返しパケット */
+            *o++ = (uint8_t)(0x80u | (run - 1));
+            *o++ = (uint8_t)src[i];
+            *o++ = (uint8_t)(src[i] >> 8);
+            i += run;
+        } else {                                /* 生パケット: 次に 2 つ続く所の手前まで (128 画素まで) */
+            int j = i + 1;
+            while (j < n && j - i < 128 && !(j + 1 < n && src[j + 1] == src[j])) j++;
+            *o++ = (uint8_t)(j - i - 1);
+            for (; i < j; i++) { *o++ = (uint8_t)src[i]; *o++ = (uint8_t)(src[i] >> 8); }
+        }
+    }
+    return (long)(o - dst);
+}

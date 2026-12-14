@@ -322,7 +322,6 @@ R0 = 機能番号、R4-R7 = 引数、戻り値は R0。`iocs_*()` の inline 関
 | `iocs_fs_delete` / `rename` / `truncate` / `mkdir` | 0x14-0x17 | 0 で成功 |
 | `iocs_fs_mount(0)` | 0x18 | カードの入れ替えのあとに |
 | `iocs_fs_cache(buf, n)` | 0x19 | 同じファイルを少しずつ読むときに速くする (1 スロット 128 バイト)。使い終わったら `iocs_fs_cache(0, 0)` |
-| `iocs_fs_work(buf)` | 0x1A | FatFs の作業領域 (`IOCS_FS_WORK_BYTES` = 576 バイト) を速いメモリ (CPU 専用メモリの `0x0100_1000` より上など) に移す。`NULL` で元に戻す。使い終わったら (ほかのプログラムに渡す前も) `iocs_fs_work(0)` |
 | `iocs_sd_info()` | 0x1B | SD の速さなど |
 | `iocs_getcpuid()` / `iocs_getcpus()` | 0x20 / 0x21 | `CPUID` / `CPU_PRESENT` と同じ |
 | `iocs_cache_clear_all()` / `_self()` | 0x22 / 0x23 | キャッシュを捨てる (§12.4) |

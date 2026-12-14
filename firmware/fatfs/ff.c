@@ -1821,6 +1821,17 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
 /* Directory handling - Reserve a block of directory entries             */
 /*-----------------------------------------------------------------------*/
 
+#if !FF_USE_LFN && !FF_FS_EXFAT
+/* hobicom (2026-12-14): dir_find が名前を探して見つからなかったとき、途中で見た最初の空き
+/  (DDEM か 0) の位置を覚えておき、すぐ後の dir_alloc をそこから始める。前は dir_alloc が
+/  dir_sdi(dp, 0) でもう一度先頭からなめていたので、ファイルを作るたびにディレクトリを 2 回
+/  読んでいた (TINY の窓は 1 セクタなので全部 SD から)。dir_register は必ず同じ API の中で
+/  dir_find の直後に呼ばれる。念のためディレクトリの開始クラスタも照合し、使ったら捨てる。
+/  LFN なし (n_ent は常に 1) のときだけ。 */
+static DWORD DirHintOfs;	/* 最初の空きの dptr + 1。0 = 無し */
+static DWORD DirHintClst;	/* そのディレクトリの開始クラスタ */
+#endif
+
 static FRESULT dir_alloc (	/* FR_OK(0):succeeded, !=0:error */
 	DIR* dp,				/* Pointer to the directory object */
 	UINT n_ent				/* Number of contiguous entries to allocate */
@@ -1831,7 +1842,12 @@ static FRESULT dir_alloc (	/* FR_OK(0):succeeded, !=0:error */
 	FATFS *fs = dp->obj.fs;
 
 
+#if !FF_USE_LFN && !FF_FS_EXFAT
+	res = dir_sdi(dp, (DirHintOfs && DirHintClst == dp->obj.sclust) ? DirHintOfs - 1 : 0);
+	DirHintOfs = 0;
+#else
 	res = dir_sdi(dp, 0);
+#endif
 	if (res == FR_OK) {
 		n = 0;
 		do {
@@ -2439,10 +2455,16 @@ static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 #if FF_USE_LFN
 	ord = sum = 0xFF; dp->blk_ofs = 0xFFFFFFFF;	/* Reset LFN sequence */
 #endif
+#if !FF_USE_LFN && !FF_FS_EXFAT && !FF_FS_READONLY
+	DirHintOfs = 0; DirHintClst = dp->obj.sclust;	/* hobicom: dir_alloc の始め (上の DirHintOfs) */
+#endif
 	do {
 		res = move_window(fs, dp->sect);
 		if (res != FR_OK) break;
 		c = dp->dir[DIR_Name];
+#if !FF_USE_LFN && !FF_FS_EXFAT && !FF_FS_READONLY
+		if ((c == DDEM || c == 0) && !DirHintOfs) DirHintOfs = dp->dptr + 1;	/* hobicom: 最初の空き (dir_alloc の前) */
+#endif
 		if (c == 0) { res = FR_NO_FILE; break; }	/* Reached end of directory table */
 #if FF_USE_LFN		/* LFN configuration */
 		dp->obj.attr = a = dp->dir[DIR_Attr] & AM_MASK;
